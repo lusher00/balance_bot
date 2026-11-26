@@ -47,6 +47,7 @@
 #include "roboclaw.h"
 #include "roboclaw_estop.h"
 #include "roboclaw_estop.h"
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -56,6 +57,9 @@
 
 /* duty range the RoboClaw expects for MIXEDDUTY (cmd 34): -32767 .. +32767 */
 #define DUTY_MAX 32767
+/* friction_ff applies below this wheel speed only (qpps). ~1/30 of the no-load
+ * speed at 0.5 duty; a wheel this slow is stalled or about to be. */
+#define FRICTION_FF_STILL_QPPS 30
 
 static struct roboclaw *g_rc = NULL;
 static pthread_mutex_t g_rc_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -405,11 +409,20 @@ int motor_hal_set_both(float left, float right)
         /* raw PWM duty cycle (MIXEDDUTY, cmd 34) — default, no encoder feedback */
         /* Friction feed-forward: see motor_config_t.friction_ff. Applied to
          * any non-zero command in its own direction, then re-clamped. */
+        /* Only while that wheel is at rest. Applied to a rolling wheel too, the
+         * same 0.05 became a steady push on both wheels through every turn
+         * (both commands sit on one side of zero for seconds, so it no longer
+         * averages out) and walked the bot 400 ticks per turn
+         * (bbot_ring_1791747815370, 2026-10-11). Stiction is a standstill
+         * problem; the last RoboClaw speed read (g_diag, every tick in
+         * vel_src 0) says which wheels are standing. */
         const float ff = g_motor_config.friction_ff;
         if (ff > 0.0f)
         {
-            if (left > 0.002f) left += ff; else if (left < -0.002f) left -= ff;
-            if (right > 0.002f) right += ff; else if (right < -0.002f) right -= ff;
+            const int l_still = abs(g_diag.spd_l) < FRICTION_FF_STILL_QPPS;
+            const int r_still = abs(g_diag.spd_r) < FRICTION_FF_STILL_QPPS;
+            if (l_still) { if (left > 0.002f) left += ff; else if (left < -0.002f) left -= ff; }
+            if (r_still) { if (right > 0.002f) right += ff; else if (right < -0.002f) right -= ff; }
             if (left > 1.0f)
                 left = 1.0f;
             if (left < -1.0f)
@@ -418,6 +431,27 @@ int motor_hal_set_both(float left, float right)
                 right = 1.0f;
             if (right < -1.0f)
                 right = -1.0f;
+        }
+        /* Voltage compensation: see motor_config_t.duty_ref_v. Uses the
+         * last main-battery read; skipped if it is stale (> 2 s) or
+         * implausible, so a dead read can never scale the command. */
+        const float vref = g_motor_config.duty_ref_v;
+        if (vref > 0.0f)
+        {
+            const float v = g_diag.vbatt;
+            const uint64_t age = diag_now_us() - g_diag.vbatt_t_us;
+            if (v >= 8.0f && v <= 17.0f && age < 2000000ULL)
+            {
+                float k = vref / v;
+                if (k > 1.5f)
+                    k = 1.5f;
+                left *= k;
+                right *= k;
+                if (left > 1.0f) left = 1.0f;
+                if (left < -1.0f) left = -1.0f;
+                if (right > 1.0f) right = 1.0f;
+                if (right < -1.0f) right = -1.0f;
+            }
         }
         int16_t d1 = (int16_t)(pol_r * right * (float)DUTY_MAX);
         int16_t d2 = (int16_t)(pol_l * left * (float)DUTY_MAX);
@@ -766,11 +800,11 @@ int motor_hal_set_batt_limits(float vmin, float vmax)
     float cur_min = 0.0f, cur_max = 0.0f, rb_min = 0.0f, rb_max = 0.0f;
     int ret = ROBOCLAW_OK;
     pthread_mutex_lock(&g_rc_mutex);
+    /* Always read first: on v4.2.8 the read also captures the extra byte the
+     * set command has to echo (see roboclaw_set_main_battery_limits). */
+    ret = roboclaw_read_main_battery_limits(g_rc, RC_ADDRESS, &cur_min, &cur_max);
     if (vmax <= 0.0f)
-    {
-        ret = roboclaw_read_main_battery_limits(g_rc, RC_ADDRESS, &cur_min, &cur_max);
         vmax = cur_max;
-    }
     if (ret == ROBOCLAW_OK && !(vmin >= 6.0f && vmax <= 34.0f && vmin < vmax))
         ret = -100; /* outside what the controller accepts */
     if (ret == ROBOCLAW_OK)

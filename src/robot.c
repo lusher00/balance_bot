@@ -75,6 +75,13 @@ void robot_gains_select(int mode)
  * existed. Clearing state.yaw alone was not enough -- the armed + SBUS branch
  * reassigns state.yaw = yaw_target every tick, so it came straight back. */
 static float yaw_target = 0.0f;
+/* Degrees of heading a dashboard nudge still has to deliver. The main loop
+ * feeds this into yaw_target at turn_rate, through the same path as the
+ * stick, instead of stepping the setpoint. A 15 deg step with kp 0.02 put
+ * 0.3 duty of differential on instantly, the P-only heading loop overshot
+ * to 60 deg the other way within 0.4 s, and the bot fell
+ * (bbot_ring_1791808650831, 748.0 s). */
+static volatile float g_yaw_nudge_pending = 0.0f;
 
 /* Clear the steering loop's heading target and latch. Call whenever the wheel
  * positions that the measurement is derived from are reset out from under it,
@@ -90,6 +97,7 @@ static int yaw_phi_primed = 0;
 void robot_reset_heading(void)
 {
     yaw_target = 0.0f;
+    g_yaw_nudge_pending = 0.0f;
     state.yaw = 0.0f;
     state.steering_latch = 0.0f;
     state.yaw_latched = 0;
@@ -237,8 +245,7 @@ static volatile uint64_t g_turn_cmd_until_us = 0; /* a yaw nudge counts as a com
 
 void robot_nudge_yaw(float delta_deg)
 {
-    yaw_target += delta_deg;
-    state.yaw = yaw_target;
+    g_yaw_nudge_pending += delta_deg;
     g_turn_cmd_until_us = rc_nanos_since_boot() / 1000ULL + (uint64_t)YAW_TURN_CMD_HOLD_MS * 1000ULL;
 }
 float g_yaw_taper_start = YAW_TAPER_START_DEFAULT;
@@ -721,13 +728,13 @@ static void looplog_fill_row(looplog_row_t *r, uint64_t now)
 /* Config block ("# ..." lines): the settings a run was recorded under. */
 static void looplog_write_config(FILE *f)
 {
-    fprintf(f, "# gain_sets: live=%s | vel pitch %g/%g/%g yaw %g/%g/%g | duty pitch %g/%g/%g yaw %g/%g/%g | friction_ff=%g\n",
+    fprintf(f, "# gain_sets: live=%s | vel pitch %g/%g/%g yaw %g/%g/%g | duty pitch %g/%g/%g yaw %g/%g/%g | friction_ff=%g duty_ref_v=%g\n",
             g_motor_config.mode == MOTOR_HAL_MODE_DUTY ? "duty" : "velocity",
             g_gains_pitch_vel.kp, g_gains_pitch_vel.ki, g_gains_pitch_vel.kd,
             g_gains_yaw_vel.kp, g_gains_yaw_vel.ki, g_gains_yaw_vel.kd,
             g_gains_pitch_duty.kp, g_gains_pitch_duty.ki, g_gains_pitch_duty.kd,
             g_gains_yaw_duty.kp, g_gains_yaw_duty.ki, g_gains_yaw_duty.kd,
-            g_motor_config.friction_ff);
+            g_motor_config.friction_ff, g_motor_config.duty_ref_v);
     fprintf(f, "# pit_gains: kp=%g ki=%g kd=%g\n",
             g_telemetry_data.pitch.kp, g_telemetry_data.pitch.ki, g_telemetry_data.pitch.kd);
     /* The stand-up kick's fencing. Absent from every log until now, which is
@@ -759,8 +766,8 @@ static void looplog_write_config(FILE *f)
     fprintf(f, "#   max_correction=%g max_angle_rate=%g pos_deadband=%d back_to_spot=%d\n",
             g_pos_config.max_correction, g_pos_config.max_angle_rate,
             g_pos_config.pos_deadband, g_pos_config.back_to_spot);
-    fprintf(f, "#   lead_max=%d return_rate=%g return_accel=%g\n",
-            g_pos_config.lead_max, g_pos_config.return_rate, g_pos_config.return_accel);
+    fprintf(f, "#   lead_max=%d drive_lead_max=%d return_rate=%g return_accel=%g\n",
+            g_pos_config.lead_max, g_pos_config.drive_lead_max, g_pos_config.return_rate, g_pos_config.return_accel);
     fprintf(f, "# yaw_gyro_scale=%g (0 = D from encoders)\n", g_yaw_gyro_scale);
     fprintf(f, "# yaw_mixer: max_authority=%g max_authority_turn=%g turn_ff=%g taper_start=%g\n",
             g_yaw_max_authority, g_yaw_max_authority_turn, g_yaw_turn_ff, g_yaw_taper_start);
@@ -1026,6 +1033,7 @@ int robot_init(void)
     g_pos_config.drive_rate = POS_DRIVE_RATE_DEFAULT;
     g_pos_config.runaway_limit = POS_RUNAWAY_LIMIT_DEFAULT;
     g_pos_config.lead_max = POS_LEAD_MAX_DEFAULT;
+    g_pos_config.drive_lead_max = POS_DRIVE_LEAD_MAX_DEFAULT;
     g_pos_config.return_rate = POS_RETURN_RATE_DEFAULT;
     g_pos_config.return_accel = POS_RETURN_ACCEL_DEFAULT;
 
@@ -1542,8 +1550,21 @@ void robot_run(void)
 
             if (pi == PI_DRIVE_APPLYING)
             {
-                in_drive = py;
-                in_turn = px;
+                /* The Pi's y is +1 for forward (follow.py, robot-link). On this
+                 * bot the drive path's positive direction is the other way:
+                 * with py passed straight through the follower backed away
+                 * from its target, with the sign flipped it closed on it
+                 * (bbot_ring_1791763350446, 2026-10-11, drive_gain -1 on the
+                 * Pi as the test). Negated here so the Pi keeps its convention. */
+                in_drive = -py;
+                /* The Pi's x is +1 for a target right of frame centre (follow.py,
+                 * robot-link). Measured 2026-10-11 with the forward camera: the
+                 * heading loop turned AWAY from the target with px passed
+                 * straight through, and toward it with the sign flipped. The
+                 * heading sign convention (phi_right - phi_left) makes a
+                 * positive yaw_target a left turn here. Negate at the boundary
+                 * so the Pi keeps the documented convention. */
+                in_turn = -px;
                 have_input = 1;
             }
             else if (sbus_ok)
@@ -1552,6 +1573,16 @@ void robot_run(void)
                 in_turn = s_turn;
                 have_input = 1;
             }
+        }
+
+        /* A pending dashboard nudge turns at full rate, like a stick held
+         * over, whenever nothing else is commanding a turn this tick. */
+        int nudge_driving = 0;
+        if (in_turn == 0.0f && state.armed && g_yaw_nudge_pending != 0.0f)
+        {
+            in_turn = (g_yaw_nudge_pending > 0.0f) ? 1.0f : -1.0f;
+            have_input = 1;
+            nudge_driving = 1;
         }
 
         g_log_in_drive = in_drive;
@@ -1612,7 +1643,16 @@ void robot_run(void)
 
             /* Hold the stick over and the bot keeps turning; release and it
              * holds the heading it reached. */
-            yaw_target += in_turn * g_sbus_config.turn_rate * DT;
+            float dyaw = in_turn * g_sbus_config.turn_rate * DT;
+            if (nudge_driving)
+            {
+                /* Deliver what is left of the nudge and no more. */
+                const float left = g_yaw_nudge_pending;
+                if (fabsf(dyaw) > fabsf(left))
+                    dyaw = left;
+                g_yaw_nudge_pending = left - dyaw;
+            }
+            yaw_target += dyaw;
             state.yaw = yaw_target;
         }
         else
@@ -1664,6 +1704,7 @@ void robot_run(void)
         {
             yaw_target = (state.phi_right - state.phi_left) / 2.0f;
             state.yaw = yaw_target;
+            g_yaw_nudge_pending = 0.0f;
         }
 
         // Capture stick input before D2 adds its correction.
@@ -1845,6 +1886,7 @@ void robot_run(void)
             // Heading: wherever we're pointing now is home.
             yaw_target = (state.phi_right - state.phi_left) / 2.0f;
             state.yaw = yaw_target;
+            g_yaw_nudge_pending = 0.0f;
             state.steering_latch = 0.0f;
             state.yaw_latched = 0;
 
@@ -1971,6 +2013,14 @@ void robot_run(void)
                     }
                 }
 
+                /* A drive command is applied this tick (stick or Pi y). The
+                 * hold's lead cap and the push-yield are for standing still;
+                 * see drive_lead_max in balance_bot.h. */
+                const int driving = (g_log_in_drive != 0.0f);
+                const int32_t lead_cap = (driving && g_pos_config.drive_lead_max > 0)
+                                             ? g_pos_config.drive_lead_max
+                                             : g_pos_config.lead_max;
+
                 if (stick_centered)
                 {
                     int32_t err = state.enc_pos_target - state.enc_pos;
@@ -1978,7 +2028,7 @@ void robot_run(void)
                     {
                         const float home = (float)state.enc_pos_target;
                         const float here = (float)state.enc_pos;
-                        const float lead = (float)g_pos_config.lead_max;
+                        const float lead = (float)lead_cap;
                         if (!carrot_valid)
                         {
                             carrot = here;
@@ -2298,7 +2348,12 @@ void robot_run(void)
 
                     /* Push yield. See POS_YIELD_MS_DEFAULT. Only while not in the
                      * post-OOB hold/ramp -- that path already has the loop off. */
-                    if (g_pos_config.yield_ms > 0 && pos_hold_until_us == 0)
+                    if (driving && pos_yield_active)
+                    {
+                        pos_yield_active = 0;   /* a drive command ends a yield */
+                        pos_yield_sat_ticks = 0;
+                    }
+                    if (g_pos_config.yield_ms > 0 && pos_hold_until_us == 0 && !driving)
                     {
                         const float vdmax = g_pos_config.vel_damp_max;
                         const int32_t err_now = state.enc_pos_target - state.enc_pos;

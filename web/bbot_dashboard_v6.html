@@ -195,6 +195,14 @@
     /* Typed entry with presses either side -- per the stepper rule everywhere
      * else in this UI, a value that changes the run is never a drag target. */
     .ab-step { flex:none; display:flex; align-items:center; gap:3px; }
+    .ab-pad { flex:none; display:flex; border:1px solid var(--border2); border-radius:var(--r); overflow:hidden; }
+    .ab-padb {
+      width: 28px; height: 26px; flex:none; background: var(--bg3); border: none;
+      color: var(--txt); font-size: 11px; cursor: pointer;
+    }
+    .ab-padb + .ab-padb { border-left: 1px solid var(--border2); }
+    .ab-padb:active { background: var(--accent); color: #04121c; }
+    .ab-unit { flex:none; font-family: var(--mono); font-size: 9px; color: var(--txt3); white-space: nowrap; }
     .ab-stepb {
       width: 20px; height: 26px; flex:none; background: var(--bg3);
       border: 1px solid var(--border2); border-radius: var(--r);
@@ -1645,6 +1653,31 @@
     <button class="ab-btn" style="color:var(--yellow);border-color:var(--yellow)"
       onclick="resetEstop()" title="Clear the e-stop latch">CLR ESTOP</button>
     <div class="ab-sep"></div>
+    <!-- Manual move. Was a card on the Tuning tab; here so it is on every tab.
+         Arrows move the hold target (mm) and the heading (deg); LEAN steps the
+         commanded lean. Each number is the step per press. -->
+    <span class="ab-pad" id="ab-move" title="Manual move: hold target and heading">
+      <button class="ab-padb" onclick="padTurn(-1)" title="yaw left by the deg step">&#9664;</button>
+      <button class="ab-padb" onclick="padMove(1)" title="forward by the mm step">&#9650;</button>
+      <button class="ab-padb" onclick="padMove(-1)" title="back by the mm step">&#9660;</button>
+      <button class="ab-padb" onclick="padTurn(1)" title="yaw right by the deg step">&#9654;</button>
+    </span>
+    <input class="ab-num" id="in-move-mm" type="number" min="1" max="2000" step="1" value="20"
+      onchange="padStep(this.value)" title="mm per press (forward / back)">
+    <span class="ab-unit">mm</span>
+    <input class="ab-num" id="in-move-deg" type="number" min="1" max="90" step="1" value="15"
+      onchange="padTurnStep(this.value)" title="deg per press (left / right)">
+    <span class="ab-unit">&deg;</span>
+    <span class="ab-step" id="ab-lean" title="Commanded lean: the bot WILL drive. Ramps at max_angle_rate; clears on disarm.">
+      <span class="ab-unit">LEAN</span>
+      <button class="ab-stepb" onclick="leanBump(-1)">&minus;</button>
+      <input class="ab-num" id="in-move-lean" type="number" min="0.01" max="5" step="0.01" value="0.10"
+        title="deg per press of the lean buttons">
+      <button class="ab-stepb" onclick="leanBump(1)">+</button>
+      <button class="ab-btn" onclick="nudge('pose_zero',0)" title="Clear the commanded lean">ZERO</button>
+      <span id="pose-live" class="ab-unit"></span>
+    </span>
+    <div class="ab-sep"></div>
     <!-- 20 Hz browser recorder: free until you stop it, or a timed countdown. -->
     <button class="ab-btn rec" id="ab-rec-btn" onclick="toggleRecord()"
       title="Record the 20 Hz telemetry stream to a CSV in the browser">&#9210; REC</button>
@@ -1810,6 +1843,17 @@
             <button class="seg-btn" onclick="videoFull(document.getElementById('video-grid'))"
               title="full screen (Esc to leave); double-click a camera for just that one">Full</button>
           </div>
+        </div>
+        <!-- Drawn by hailo-tracker into the stream itself; these only switch it.
+             Placement (hfov, lidar_yaw, ...) is set on the tracker's own page. -->
+        <div class="row" style="gap:14px;margin-bottom:8px">
+          <label class="chk" title="hailo-tracker draws the lidar scan into cam0's picture">
+            <input type="checkbox" id="chk-lidar_overlay-0"
+              onchange="setLidarOverlay(0, this.checked)">cam0 lidar_overlay</label>
+          <label class="chk" title="hailo-tracker draws the lidar scan into cam1's picture">
+            <input type="checkbox" id="chk-lidar_overlay-1"
+              onchange="setLidarOverlay(1, this.checked)">cam1 lidar_overlay</label>
+          <span class="num-hint" id="lidar-overlay-msg"></span>
         </div>
         <div id="video-grid">
           <div class="video-wrap" id="video-wrap-0">
@@ -2072,14 +2116,8 @@
           <!-- heading intentionally omitted: buildPosSliders() emits one per group -->
           <div id="pos-sliders"></div>
         </div>
-      </div>      <div class="card" id="move-card">
-        <div class="card-title">Manual move</div>
-        <div style="font-size:9px;color:var(--txt3);margin:-2px 0 6px">
-          Commanded lean and hold-target steps &mdash; use these for repeatable
-          disturbances instead of pushing it by hand
-        </div>
-        <div id="pose-ctl"></div>
       </div>
+      <!-- Manual move (lean, heading, hold target) is on the action bar. -->
       </div><!-- /ctrl-col -->
       </div><!-- /ctrl-grid -->
 
@@ -2209,6 +2247,14 @@
             onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
             onchange="commitClaw('friction_ff',this.value)">
           <span class="num-hint" id="hint-friction_ff"></span>
+        </div>
+        <div class="num-row">
+          <label class="num-k" for="in-duty_ref_v">duty_ref_v<span class="num-key">Duty ref volts</span></label>
+          <input class="num-in" id="in-duty_ref_v" type="number" inputmode="decimal" step="0.1" min="0" max="17"
+            oninput="markDirty(this)"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
+            onchange="commitClaw('duty_ref_v',this.value)">
+          <span class="num-hint" id="hint-duty_ref_v">duty scaled by this / battery volts; 0 = off</span>
         </div>
         <div class="num-row">
           <label class="num-k" for="in-min_batt_v">min_batt_v<span class="num-key">Batt Min</span></label>
@@ -2550,7 +2596,7 @@
     // Claw motor controller config (mirrors motor_config_t)
     const clawCfg = {
       mode: 0, qpps_max: 2500, accel_qpps: 5000, max_amps: 2.5,
-      min_batt_v: 0, max_batt_v: 0, friction_ff: 0,
+      min_batt_v: 0, max_batt_v: 0, friction_ff: 0, duty_ref_v: 0,
       pol_l: -1, pol_r: -1, enc_pol_l: -1, enc_pol_r: -1,
       kp: 1.0, ki: 0.5, kd: 0.25, baud: 460800,
       received: false,
@@ -3641,6 +3687,7 @@
         clawCfgBot = {
           mode: mc.mode, qpps_max: mc.qpps_max, accel_qpps: mc.accel_qpps, max_amps: mc.max_amps,
           min_batt_v: mc.min_batt_v, max_batt_v: mc.max_batt_v, friction_ff: mc.friction_ff,
+          duty_ref_v: mc.duty_ref_v,
           pol_l: mc.pol_l, pol_r: mc.pol_r,
           enc_pol_l: mc.enc_pol_l, enc_pol_r: mc.enc_pol_r,
           kp: mc.claw_kp, ki: mc.claw_ki, kd: mc.claw_kd,
@@ -3656,6 +3703,7 @@
           clawCfg.min_batt_v = mc.min_batt_v ?? clawCfg.min_batt_v;
           clawCfg.max_batt_v = mc.max_batt_v ?? clawCfg.max_batt_v;
           clawCfg.friction_ff = mc.friction_ff ?? clawCfg.friction_ff;
+          clawCfg.duty_ref_v = mc.duty_ref_v ?? clawCfg.duty_ref_v;
           clawCfg.pol_l = mc.pol_l ?? clawCfg.pol_l;
           clawCfg.pol_r = mc.pol_r ?? clawCfg.pol_r;
           clawCfg.enc_pol_l = mc.enc_pol_l ?? clawCfg.enc_pol_l;
@@ -3815,8 +3863,6 @@
     function nudge(axis, delta) { sendCmd({ type: 'nudge', axis, delta }); }
 
     STEP_HANDLERS['pitch'] = d => nudge('pitch', d);
-    STEP_HANDLERS['pose']  = d => nudge('pose', d);
-    STEP_HANDLERS['yaw']   = d => nudge('yaw', d);
     STEP_HANDLERS['drvsc'] = d => {
       sbusCfg.drive_scale = Math.min(1, Math.max(0, +(sbusCfg.drive_scale + d).toFixed(3)));
       syncRCMap(); sendSbusCfg();
@@ -3842,10 +3888,18 @@
     // BaneBots 4-5/8 in wheel = 117.475 mm (was 155, which was never the real wheel).
     const MM_PER_TICK = 117.475 * Math.PI / 145.1;   // per WHEEL tick
     let padStepMm = 20;
+    let padTurnDeg = 15;
     function padStep(mm) {
-      padStepMm = mm;
-      document.querySelectorAll('#pad-step .mult-btn').forEach(b =>
-        b.classList.toggle('active', parseInt(b.textContent) === mm));
+      const v = parseFloat(mm);
+      if (!isNaN(v) && v > 0) padStepMm = v;
+    }
+    function padTurnStep(deg) {
+      const v = parseFloat(deg);
+      if (!isNaN(v) && v > 0) padTurnDeg = v;
+    }
+    function leanBump(dir) {
+      const v = parseFloat(document.getElementById('in-move-lean').value);
+      if (!isNaN(v) && v > 0) nudge('pose', dir * v);
     }
     /* Moves bigger than 100 mm go out as a series of 100 mm steps, one every
      * 500 ms. The 100 mm step is the largest one tested on the bot, and the
@@ -3872,58 +3926,7 @@
       step();
       if (left > 0) padMoveTimer = setInterval(step, PAD_CHUNK_MS);
     }
-    // Uses the Yaw stepper's selected step, so the pad arrows and the stepper
-    // cannot drift apart. Was hardcoded to 15 deg regardless of the scale shown.
-    function padTurn(dir) { nudge('yaw', dir * (stepState['yaw'] ?? 15)); }
-
-    // Pose and position controls.
-    //
-    // Three separate things, and conflating them has caused real confusion:
-    //   PITCH    a commanded lean off upright. The bot WILL drive away.
-    //   YAW      a commanded heading change, in degrees of wheel differential.
-    //   POSITION where to hold station, in millimetres of travel.
-    //
-    // Balance TRIM is deliberately NOT here. It is a calibration of where
-    // upright is, not a command to move, so it sits with the balance controller
-    // on the PID tab. Having it adjacent to the commanded lean invited exactly
-    // the mix-up its own caption had to warn about.
-    function buildPose() {
-      document.getElementById('pose-ctl').innerHTML = `
-        <span class="sub-label">Pose</span>
-        <div style="font-size:9px;color:var(--txt3);margin:4px 0 6px">
-          <b style="color:var(--yellow)">Commanded lean and heading</b> — these move the bot
-          on purpose. Lean ramps in and out at max_angle_rate; both clear on disarm.
-        </div>` +
-        stepper('pose', 'Pitch (°)', [0.05, 0.1, 0.5], v => v.toFixed(2)) +
-        stepper('yaw', 'Yaw (°)', [5, 15, 45], v => String(v)) + `
-        <div class="row" style="gap:6px;margin:4px 0 10px">
-          <button class="g-btn" onclick="nudge('pose_zero',0)">Zero lean</button>
-          <span id="pose-live" style="font-size:10px;align-self:center;color:var(--txt3)"></span>
-        </div>
-
-        <div class="divider"></div>
-        <span class="sub-label">Position</span>
-        <div style="font-size:9px;color:var(--txt3);margin:4px 0 6px">
-          Moves the hold target. Left/right use the Yaw step above, so the arrows and
-          the stepper cannot disagree.
-        </div>
-        <div class="pad" style="margin-top:6px">
-          <span class="spacer"></span>
-          <button onclick="padMove(1)" title="forward">&#9650;</button>
-          <span class="spacer"></span>
-          <button onclick="padTurn(-1)" title="yaw left">&#9664;</button>
-          <button onclick="padCancel(); sendCmd({type:'zero_encoders'})" title="zero here">&#9679;</button>
-          <button onclick="padTurn(1)" title="yaw right">&#9654;</button>
-          <span class="spacer"></span>
-          <button onclick="padMove(-1)" title="back">&#9660;</button>
-          <span class="spacer"></span>
-        </div>
-        <div class="row" style="justify-content:center;gap:4px;margin-top:6px" id="pad-step">
-          ${[5, 20, 100, 200, 500, 1000].map(v => `<button class="mult-btn${v === padStepMm ? ' active' : ''}"
-              onclick="padStep(${v})">${v}</button>`).join('')}
-          <span style="font-size:9px;color:var(--txt3);align-self:center">mm / press</span>
-        </div>`;
-    }
+    function padTurn(dir) { nudge('yaw', dir * padTurnDeg); }
 
     /* The stand-up kick. Its settings used to live only in robot.conf, which
      * meant editing a file over ssh with the robot lying on its side — and the
@@ -4219,14 +4222,13 @@
           stepShow('pitch', Number(d.system.theta_offset).toFixed(3));
         if (d.system.pose_lean !== undefined) {
           const pl = Number(d.system.pose_lean);
-          stepShow('pose', pl.toFixed(3));
           const live = document.getElementById('pose-live');
           if (live) {
-            // theta_ref is what the balance loop is actually tracking, so it
-            // shows the ramp arriving rather than the target you asked for.
+            // Commanded lean, and theta_ref -- what the balance loop is
+            // actually tracking, so the ramp is visible arriving.
             const tr = state.pit ? Number(state.pit.setpoint).toFixed(2) : '—';
             live.textContent = Math.abs(pl) > 0.0005
-              ? `ACTIVE — θ_ref ${tr}°` : `off — θ_ref ${tr}°`;
+              ? `${pl.toFixed(2)}° (θ_ref ${tr}°)` : `0 (θ_ref ${tr}°)`;
             live.style.color = Math.abs(pl) > 0.0005 ? 'var(--yellow)' : 'var(--txt3)';
           }
         }
@@ -4837,9 +4839,17 @@
       const wrap = document.getElementById('video-wrap-' + i);
       clearTimeout(videoRetry[i]);
       img.dataset.live = '1';
+      // Lets the stall check below read pixels (the tracker sends CORS
+      // headers on /video). Must be set before src. A tracker without the
+      // header refuses a CORS-mode image outright, so the first failure
+      // retries plain; the stall check then skips that camera.
+      if (videoCors[i] !== false) { img.crossOrigin = 'anonymous'; videoCors[i] = true; }
+      else img.removeAttribute('crossorigin');
+      videoStall[i] = { sig: null, same: 0 };
       img.onload = () => { wrap.classList.remove('failed'); };
       img.onerror = () => {
         if (img.dataset.live !== '1') return;      // our own abort, not a fault
+        if (videoCors[i] === true) { videoCors[i] = false; startVideo(i); return; }
         wrap.classList.add('failed');
         // The tracker restarting or a camera coming back: keep trying while shown.
         clearTimeout(videoRetry[i]);
@@ -4856,6 +4866,48 @@
       img.dataset.live = '';
       img.src = VIDEO_BLANK;
     }
+
+    /* Stall watchdog. An MJPEG <img> that stops receiving frames just sits
+     * on its last picture: no error event, no load event, nothing to hook.
+     * A page refresh brought it back, which is this done automatically.
+     * Every VIDEO_STALL_MS the picture is sampled at 16x16 and compared with
+     * the previous sample; VIDEO_STALL_N identical samples in a row restart
+     * that stream. Sensor noise keeps a live feed from ever matching exactly,
+     * even on a still scene. If the canvas is tainted (tracker without the
+     * CORS header) the check is skipped rather than guessed. */
+    const VIDEO_STALL_MS = 2000, VIDEO_STALL_N = 4;
+    const videoStall = {};
+    const videoCors = {};     // per camera: true = CORS mode works, false = fell back
+    const videoProbe = document.createElement('canvas');
+    videoProbe.width = videoProbe.height = 16;
+    function videoStallCheck() {
+      for (const i of VIDEO_CAMS) {
+        const img = document.getElementById('video-feed-' + i);
+        const st = videoStall[i];
+        if (!st || img.dataset.live !== '1' || !videoShown(i)) continue;
+        if (!img.naturalWidth) {
+          // Connected but never produced a frame: give it 10 s, then retry.
+          if (++st.same >= 5) { st.same = 0; startVideo(i); }
+          continue;
+        }
+        let sig;
+        try {
+          const ctx = videoProbe.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, 16, 16);
+          const d = ctx.getImageData(0, 0, 16, 16).data;
+          let h = 0;
+          for (let k = 0; k < d.length; k += 4) h = (h * 31 + d[k] + d[k + 1] + d[k + 2]) >>> 0;
+          sig = h;
+        } catch (e) { continue; }                 // tainted: no CORS, skip
+        if (sig === st.sig) {
+          if (++st.same >= VIDEO_STALL_N) {
+            console.warn('video ' + i + ': stalled, restarting stream');
+            startVideo(i);
+          }
+        } else { st.sig = sig; st.same = 0; }
+      }
+    }
+    setInterval(videoStallCheck, VIDEO_STALL_MS);
 
     function renderVideoView() {
       document.querySelectorAll('#video-seg .seg-btn').forEach(b =>
@@ -4897,6 +4949,39 @@
     }
 
     renderVideoView();
+
+    // lidar_overlay lives in hailo-tracker (per camera, saved in its
+    // cameras.json); the dashboard reads it back so both pages agree.
+    async function setLidarOverlay(i, on) {
+      const msg = document.getElementById('lidar-overlay-msg');
+      try {
+        const body = { cameras: {} };
+        body.cameras[i] = { lidar_overlay: !!on };
+        const r = await fetch(piUrl('/api/config'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (msg) msg.textContent = '';
+      } catch (e) {
+        if (msg) msg.textContent = 'tracker not reachable: ' + e.message;
+      }
+      syncLidarOverlay();
+    }
+
+    async function syncLidarOverlay() {
+      if (!piHost()) return;
+      try {
+        const r = await fetch(piUrl('/api/config'), { cache: 'no-store' });
+        const c = await r.json();
+        for (const cam of (c.cameras || [])) {
+          const cb = document.getElementById('chk-lidar_overlay-' + cam.index);
+          if (cb && document.activeElement !== cb) cb.checked = !!cam.lidar_overlay;
+        }
+      } catch (e) { /* tracker down or an older build: leave the boxes as they are */ }
+    }
+    syncLidarOverlay();
+    setInterval(syncLidarOverlay, 5000);
 
     function drawCatOverlay() {
       const wrap = document.getElementById('video-wrap-0');
@@ -6872,7 +6957,7 @@
     // Claw tab
     // ════════════════════════════════════════════════════════════════════════════
 
-    const CLAW_NUM_KEYS = ['qpps_max', 'accel_qpps', 'max_amps', 'min_batt_v', 'max_batt_v', 'friction_ff'];
+    const CLAW_NUM_KEYS = ['qpps_max', 'accel_qpps', 'max_amps', 'min_batt_v', 'max_batt_v', 'friction_ff', 'duty_ref_v'];
     const CLAW_POL_KEYS = ['pol_l', 'pol_r', 'enc_pol_l', 'enc_pol_r'];
 
     function syncClawTab() {
@@ -7389,7 +7474,6 @@
     // tab had been opened once. Nothing in it depends on SBUS.
     buildBalTrim();
     buildKickCard();
-    buildPose();   /* lives on Tuning now — see above */
     rebuildPlots();
     requestAnimationFrame(loop);
 

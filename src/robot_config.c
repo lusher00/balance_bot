@@ -139,6 +139,7 @@ void robot_config_defaults(robot_config_t *c)
     c->position.drive_rate = POS_DRIVE_RATE_DEFAULT;
     c->position.runaway_limit = POS_RUNAWAY_LIMIT_DEFAULT;
     c->position.lead_max = POS_LEAD_MAX_DEFAULT;
+    c->position.drive_lead_max = POS_DRIVE_LEAD_MAX_DEFAULT;
     c->position.return_rate = POS_RETURN_RATE_DEFAULT;
     c->position.return_accel = POS_RETURN_ACCEL_DEFAULT;
 
@@ -147,6 +148,7 @@ void robot_config_defaults(robot_config_t *c)
     c->motor.accel_qpps = MOTOR_ACCEL_QPPS_DEFAULT;
     c->motor.max_amps = MOTOR_MAX_AMPS_DEFAULT;
     c->motor.friction_ff = MOTOR_FRICTION_FF_DEFAULT;
+    c->motor.duty_ref_v = MOTOR_DUTY_REF_V_DEFAULT;
     c->motor.min_batt_v = 0.0f;   /* 0 = leave the RoboClaw's own */
     c->motor.max_batt_v = 0.0f;
     c->motor.pol_l = 1.0f;
@@ -286,6 +288,7 @@ int robot_config_load(const char *path, robot_config_t *c)
             else if (KEY("drive_rate")) c->position.drive_rate = fv;
             else if (KEY("runaway_limit")) c->position.runaway_limit = (int32_t)fv;
             else if (KEY("lead_max")) c->position.lead_max = (int32_t)fv;
+            else if (KEY("drive_lead_max")) c->position.drive_lead_max = (int32_t)fv;
             else if (KEY("return_rate")) c->position.return_rate = fv;
             else if (KEY("return_accel")) c->position.return_accel = fv;
         }
@@ -320,6 +323,7 @@ int robot_config_load(const char *path, robot_config_t *c)
             else if (KEY("accel_qpps")) c->motor.accel_qpps = (int)fv;
             else if (KEY("max_amps")) c->motor.max_amps = fv;
             else if (KEY("friction_ff")) c->motor.friction_ff = fv;
+            else if (KEY("duty_ref_v")) c->motor.duty_ref_v = fv;
             else if (KEY("min_batt_v")) c->motor.min_batt_v = fv;
             else if (KEY("max_batt_v")) c->motor.max_batt_v = fv;
             else if (KEY("pol_l")) c->motor.pol_l = fv;
@@ -452,6 +456,8 @@ int robot_config_save(const char *path, const robot_config_t *c)
     fprintf(f, "drive_rate        = %.1f\n", c->position.drive_rate);
     fprintf(f, "runaway_limit     = %d\n", c->position.runaway_limit);
     fprintf(f, "lead_max          = %d\n", c->position.lead_max);
+    fprintf(f, "# lead cap while a drive command is applied (ticks); 0 = lead_max\n");
+    fprintf(f, "drive_lead_max    = %d\n", c->position.drive_lead_max);
     fprintf(f, "return_rate       = %.1f\n", c->position.return_rate);
     fprintf(f, "return_accel      = %.1f\n", c->position.return_accel);
     fprintf(f, "\n");
@@ -497,6 +503,9 @@ int robot_config_save(const char *path, const robot_config_t *c)
     fprintf(f, "max_amps   = %.2f\n", c->motor.max_amps);
     fprintf(f, "# Duty mode only: duty added in the command direction to beat stiction. 0 = off\n");
     fprintf(f, "friction_ff = %.3f\n", c->motor.friction_ff);
+    fprintf(f, "# Duty mode only: volts the duty gains were tuned at; duty is scaled by\n");
+    fprintf(f, "# duty_ref_v / battery volts so torque per duty holds as the pack sags. 0 = off\n");
+    fprintf(f, "duty_ref_v = %.1f\n", c->motor.duty_ref_v);
     fprintf(f, "# RoboClaw main battery limits, volts; 0 = leave the claw's own\n");
     fprintf(f, "min_batt_v = %.1f\n", c->motor.min_batt_v);
     fprintf(f, "max_batt_v = %.1f\n", c->motor.max_batt_v);
@@ -698,6 +707,7 @@ static int load_legacy_pid(const char *path, robot_config_t *c)
         else if (ieq(k, "drive_rate")) c->position.drive_rate = v;
         else if (ieq(k, "runaway_limit")) c->position.runaway_limit = (int32_t)v;
         else if (ieq(k, "lead_max")) c->position.lead_max = (int32_t)v;
+        else if (ieq(k, "drive_lead_max")) c->position.drive_lead_max = (int32_t)v;
         else if (ieq(k, "return_rate")) c->position.return_rate = v;
         else if (ieq(k, "return_accel")) c->position.return_accel = v;
         else if (ieq(k, "pos_deadband")) c->position.pos_deadband = (int32_t)v;

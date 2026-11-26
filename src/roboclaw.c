@@ -60,6 +60,7 @@ struct roboclaw
 	int strict_0xFF_ACK;
 	struct termios initial_termios;
 	struct termios actual_termios;
+	uint8_t main_volt_extra; /* 5th byte of GETMINMAXMAINVOLTAGES on v4.2.8, echoed in SETMAINVOLTAGES */
 	uint8_t buffer[ROBOCLAW_BUFFER_SIZE];
 };
 
@@ -522,6 +523,7 @@ struct roboclaw *roboclaw_init_ext(const char *tty, int baudrate, int timeout_ms
 
 	rc->timeout_ms = timeout_ms;
 	rc->retries = retries;
+	rc->main_volt_extra = 0x14; /* value seen on the 2x7A v4.2.8; replaced by the first read */
 	rc->strict_0xFF_ACK = strict_0xFF_ACK;
 
 	if ((rc->fd = open(tty, O_RDWR)) == -1)
@@ -825,6 +827,11 @@ int roboclaw_set_main_battery_limits(struct roboclaw *rc, uint8_t address, float
 	rc->buffer[bytes++] = SETMAINVOLTAGES;
 	bytes += encode_uint16(rc->buffer, bytes, (uint16_t)(vmin * 10.0f + 0.5f));
 	bytes += encode_uint16(rc->buffer, bytes, (uint16_t)(vmax * 10.0f + 0.5f));
+	/* v4.2.8 (2x7A) only acks a 5-byte payload: min(2) max(2) plus one more
+	 * byte, which GETMINMAXMAINVOLTAGES also returns (0x14 on this unit).
+	 * Measured 2026-10-11 with tools/bench_rev.py: the 4-byte form gets no
+	 * ack at all, so this call had never set anything on that controller. */
+	rc->buffer[bytes++] = rc->main_volt_extra;
 	bytes += encode_checksum(rc->buffer, bytes);
 	return send_cmd_wait_answer(rc, bytes, ROBOCLAW_ACK_BYTES, 0);
 }
@@ -875,7 +882,14 @@ int roboclaw_read_main_battery_limits(struct roboclaw *rc, uint8_t address, floa
 	rc->buffer[bytes++] = address;
 	rc->buffer[bytes++] = GETMINMAXMAINVOLTAGES;
 	crc = calculate_crc16(rc->buffer, bytes);
-	int ret = send_cmd_wait_answer(rc, bytes, 6, crc);
+	/* v4.2.8 answers min(2) max(2) extra(1) CRC(2) = 7 bytes, not the 6 the
+	 * manual's 4-byte form implies. Try 7 first; fall back to 6 for firmware
+	 * that sends the documented shape. */
+	int ret = send_cmd_wait_answer(rc, bytes, 7, crc);
+	if (ret == ROBOCLAW_OK)
+		rc->main_volt_extra = rc->buffer[bytes + 4];
+	else
+		ret = send_cmd_wait_answer(rc, bytes, 6, crc);
 	if (ret != ROBOCLAW_OK)
 		return ret;
 	*vmin = (float)decode_uint16(rc->buffer + bytes) / 10.0f;

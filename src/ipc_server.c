@@ -1145,6 +1145,7 @@ static int parse_json_command(const char *json_cmd)
         PCFG_FLOAT("drive_rate", drive_rate);
         PCFG_INT("runaway_limit", runaway_limit);
         PCFG_INT("lead_max", lead_max);
+        PCFG_INT("drive_lead_max", drive_lead_max);
         PCFG_FLOAT("return_rate", return_rate);
         PCFG_FLOAT("return_accel", return_accel);
 
@@ -1207,6 +1208,7 @@ static int parse_json_command(const char *json_cmd)
         MCFG_FLOAT("enc_pol_r", enc_pol_r);
         MCFG_FLOAT("max_amps", max_amps);
         MCFG_FLOAT("friction_ff", friction_ff);
+        MCFG_FLOAT("duty_ref_v", duty_ref_v);
         MCFG_FLOAT("min_batt_v", min_batt_v);
         MCFG_FLOAT("max_batt_v", max_batt_v);
 
@@ -1795,7 +1797,8 @@ static void build_config_json(char *buffer, size_t size)
                     "\"motor_config\":{\"mode\":%d,\"qpps_max\":%d,\"accel_qpps\":%d,"
                     "\"pol_l\":%.1f,\"pol_r\":%.1f,\"enc_pol_l\":%.1f,\"enc_pol_r\":%.1f,"
                     "\"claw_kp\":%.6f,\"claw_ki\":%.6f,\"claw_kd\":%.6f,\"baud\":%d,"
-                    "\"max_amps\":%.2f,\"min_batt_v\":%.1f,\"max_batt_v\":%.1f,\"friction_ff\":%.3f},",
+                    "\"max_amps\":%.2f,\"min_batt_v\":%.1f,\"max_batt_v\":%.1f,\"friction_ff\":%.3f,"
+                    "\"duty_ref_v\":%.1f},",
                     g_motor_config.mode,
                     g_motor_config.qpps_max,
                     g_motor_config.accel_qpps,
@@ -1810,7 +1813,8 @@ static void build_config_json(char *buffer, size_t size)
                     g_motor_config.max_amps,
                     g_motor_config.min_batt_v,
                     g_motor_config.max_batt_v,
-                    g_motor_config.friction_ff);
+                    g_motor_config.friction_ff,
+                    g_motor_config.duty_ref_v);
 
     pos = json_append(buffer, pos, size,
                     "\"kick_config\":{\"assist\":%s,\"duty\":%.2f,\"max_deg\":%.1f,"

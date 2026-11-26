@@ -184,6 +184,7 @@
 #define POS_RUNAWAY_LIMIT_DEFAULT 300
 /* Approach profile / carrot (see robot.c). 0 = off, the old behaviour. */
 #define POS_LEAD_MAX_DEFAULT 0
+#define POS_DRIVE_LEAD_MAX_DEFAULT 360   /* 2 deg at scale_d 180 */
 #define POS_RETURN_RATE_DEFAULT 100.0f   /* ticks/s ~ 127 mm/s (1 enc_pos tick = 1.27 mm) */
 #define POS_RETURN_ACCEL_DEFAULT 200.0f  /* ticks/s^2 ~ 0.25 m/s^2, ~1.5 deg of lean */
 #define POS_BACK_TO_SPOT_DEFAULT 1       // Full zone hold by default
@@ -426,6 +427,13 @@ typedef struct
      * carrot that moves toward enc_pos_target at return_rate (ramped by
      * return_accel) and never leads the wheels by more than lead_max. */
     int32_t lead_max;        // ticks; 0 = off (chase home directly)
+    /* Lead cap while a drive command (stick or Pi y) is applied. The hold cap
+     * (lead_max / scale_d = 0.67 deg at 120/180) will not move the bot on
+     * carpet: bbot_ring_1791763350446 (2026-10-11) sat 300 ticks behind a
+     * driven target for 40 s at that lean, then the push-yield fired on the
+     * displacement and re-homed the target under the bot. Driving needs 2-3
+     * deg of lean and no yield. */
+    int32_t drive_lead_max;  // ticks; 0 = same as lead_max
     float return_rate;       // ticks/s the carrot walks toward home (cruise)
     float return_accel;      // ticks/s^2 the carrot speeds up / slows down at
 } pos_config_t;
@@ -474,6 +482,7 @@ typedef struct
  * capacitor can absorb. Raise it only after watching real numbers. */
 #define MOTOR_MAX_AMPS_DEFAULT 2.5f
 #define MOTOR_FRICTION_FF_DEFAULT 0.0f
+#define MOTOR_DUTY_REF_V_DEFAULT 0.0f
 #define MOTOR_BAUD_DEFAULT 460800
 
 // RoboClaw internal velocity-PID defaults (fixed-point × 65536 on the wire)
@@ -545,6 +554,14 @@ typedef struct
     // 200-400 ms of nothing, then a current-limit pulse -- 2026-10-09 ring
     // captures). 0 = off. Not applied to the kick path.
     float friction_ff;
+
+    // Duty mode only. Battery voltage the duty gains were tuned at. The
+    // whole duty command (balance + yaw + friction_ff) is scaled by
+    // duty_ref_v / main battery volts, so the torque per unit of duty
+    // stays what it was at the reference as the pack sags. 0 = off.
+    // 2026-10-12: the same config that held +/-6 ticks at the 10-11
+    // baseline hunted +/-17 ticks at 10.9 V (bbot_ring_1791858739495).
+    float duty_ref_v;
 } motor_config_t;
 
 // ============================================================================

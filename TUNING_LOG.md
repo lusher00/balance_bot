@@ -741,3 +741,84 @@ path: whether anything between the RoboClaw main terminals and the cells
 (diode, ideal-diode, BMS discharge FET, the Blue's DC-in path) blocks
 reverse current. If regen has nowhere to go the RoboClaw clamps it
 regardless of max_batt_v.
+
+## 2026-10-11 12:30  bench: the RoboClaw 2x7A (v4.2.8) does not brake
+
+tools/bench_rev.py, wheel in the air, direct packet-serial, service stopped.
+Spin to ~1095 qpps at +0.5 duty, then reverse, then duty 0:
+
+    reverse command        time to zero   decel qpps/s   amps during
+    duty -0.05               1136 ms          966          -0.09
+    duty -0.10                696 ms         1585          -0.09
+    duty -0.20                665 ms         1656          -0.09
+    duty -0.50                634 ms         1722          -0.09
+    velocity loop -800       495 ms (from 800) 1615        -0.07
+    duty 0 (coast phase)                     1533
+    max_amps 15 instead of 5: identical. Main-voltage max 16 instead of
+    13: identical. M1 instead of M2: identical (788 ms, 1377).
+    Bus voltage 10.8-11.0 V flat through every reversal.
+
+Decel barely depends on reverse duty and the current never goes negative,
+so the bridge is not applying reverse voltage against rotation on either
+channel in either command mode. Not the current limit, not the voltage
+clamp, not the supply (no regen energy reaches the bus). It is the
+controller. USB connector is broken, so no Motion Studio and no firmware
+update. Every fall this week is a recovery that needed torque against
+rotation; no gain set changes that. Replacing the controller is the fix;
+run bench_rev.py on the replacement before trusting it.
+
+Also found: on v4.2.8 GETMINMAXMAINVOLTAGES (59) answers 5 data bytes
+(min, max, one extra = 0x14) and SETMAINVOLTAGES (57) only acks a 5-byte
+payload. roboclaw.c assumed 4, so motor_hal_set_batt_limits never set
+anything on this unit and the dashboard's "16" was not the controller's
+value (it was 13.0). roboclaw.c now reads 7 bytes (falls back to 6) and
+echoes the extra byte on set; motor_hal_set_batt_limits reads before it
+writes. The max_batt_v entries of 10-10 are superseded by this one.
+
+Addendum 12:40. Further runs: duty-with-accel 655359 (cmd 53) identical
+to plain duty (644 ms); accel 20000 slows it to 1003 ms, so the accel
+path works and plain duty is already instant. Low speed: from 153 qpps
+at -0.10, 184 ms to zero, decel 832 vs 243 coasting, 0.5 A; from 265
+qpps at -0.15, 236 ms, 1124 vs 435, 0.8 A. The extra deceleration over
+coast is about the same at 1100 qpps as at 150-265 qpps and does not
+grow with duty: the controller delivers a fixed ~0.5-0.8 A of braking
+whatever is asked. Cause inside the unit not identified; no exposed
+setting changes it; USB broken so no Motion Studio / firmware update.
+Decision point: replace the controller. Verify any replacement with
+bench_rev.py (wheel in the air, --duty 0.5) before use.
+
+## 2026-10-11 19:50  NEW BASELINE  (bbot_ring_1791762512695)
+
+201 s standing, armed throughout, no OOB, no yield. Position error rms 6
+ticks, p-p 26; net drift -3 ticks; pitch std 0.12 deg about a 0.6 deg
+mean (theta trim), p-p 1.1 deg; duty rms 0.032; 0.33 A mean per motor.
+The companion capture (bbot_ring_1791761708031, 203 s) has one fall at the
+start and otherwise the same numbers (rms 7, std 0.19).
+
+Configuration (config/overrides.conf, live in robot.conf):
+
+    [motor]       mode 0  qpps_max 1000  max_amps 5  friction_ff 0.05
+                  min_batt_v 9  max_batt_v 16  (now actually written: 5-byte
+                  cmd 57/59 on v4.2.8, see 12:30 entry)
+    [pitch_duty]  kp 0.14  ki 0.035  kd 0.010   (d_src 1)
+    [yaw_duty]    kp 0.02  ki 0  kd 0
+    [position]    vel_src 0  vel_damp_fc 0  vel_scale_stop 7.4
+                  scale_d 180  lead_max 120  yield_ms 300
+                  yield_err_ticks 120  hold_after_oob_ms 500
+    [yaw]         turn_ff 0.10 (was 0.25)   [sbus] turn_rate 60
+    [system]      oob_angle_deg 12.5  reengage_deg 6  reengage_rate 30
+    motor_hal_roboclaw.c: friction_ff applied only while that wheel is
+    below 30 qpps (FRICTION_FF_STILL_QPPS). With it on a rolling wheel
+    every turn carried a 0.05 push on both wheels and walked ~400 ticks
+    (bbot_ring_1791747815370); with it off entirely the hold had a 0.2 Hz
+    stiction limit cycle, +/-30 ticks (bbot_ring_1791750478836).
+
+Tried and reverted today: pitch_duty kp 0.20 / kd 0.014 -- stood with the
+same hunt and provoked stand-up spin-outs (bbot_ring_1791760889974, five
+falls in 66 s): a 40% stiffer inner loop saturates sooner on a controller
+that cannot brake.
+
+Pi follower (hailo-tracker follow.py, camera cam0, max_drive 0): the bot
+turns in place to track a cat. robot.c negates the Pi's x at the boundary
+(heading convention), so the Pi keeps "+x = right". Pi drive y sign still
+unverified on the bot.
