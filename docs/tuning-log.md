@@ -1,5 +1,7 @@
 # Position hold — tuning log
 
+[← back to README](../README.md)
+
 Every run, appended. Pairwise comparisons go stale; the accumulated map doesn't.
 
 Fixed across all of these unless noted: `zone_a=8000 zone_b=4000 zone_c=500`,
@@ -171,7 +173,7 @@ derivative, still the default. Nonzero switches the D term to gyro Z
 (`state.psi_dot`), scaled into phi_diff deg/s with the sign folded in.
 `pid_update_rate()` added alongside `pid_update()`. The ring now logs
 `yaw_gyroRate` and `yaw_encRate` so the scale is fitted from a run rather than
-derived from a tape measure — see README "Yaw Derivative Source".
+derived from a tape measure — see [Yaw Derivative Source](control.md#yaw-derivative-source).
 
 Also this session: the carrot's cruise-speed clamp (added earlier the same day,
 capping speed at 80% of brake authority) was the wrong lever and made every

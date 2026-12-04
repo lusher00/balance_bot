@@ -1,5 +1,7 @@
 # Dashboard UI backlog
 
+[← back to README](../README.md)
+
 Captured 2026-08-22 from Ryan's review of `bbot_dashboard_v6.html`.
 Nothing here is implemented. Work it one item at a time.
 

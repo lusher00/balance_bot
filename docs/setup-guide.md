@@ -1,5 +1,7 @@
 # Balance Bot - Complete Setup Guide
 
+[← back to README](../README.md)
+
 This guide walks you through setting up the entire system from scratch.
 
 **Estimated time:** 1-2 hours
@@ -133,7 +135,7 @@ no extra wiring beyond the USB cable.
 - On the Pi, hailo-tracker's Follow card chooses the target and sends the
   commands.
 - On the dashboard, arm and turn **Pi Drive** on. Any stick input overrides the
-  Pi; the transmitter does not need to be on. See the README's *Pi drive*.
+  Pi; the transmitter does not need to be on. See [Pi drive](pi-drive.md).
 
 ### 3.3 Xbox Controller (optional)
 

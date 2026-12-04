@@ -3,7 +3,7 @@
 
 The steering loop closes on phi_diff, which only moves in whole encoder counts
 of 1.2405 deg. Differencing that staircase is what makes the idle yaw dither
-(see README "Yaw Derivative Source"). gyro Z measures the same rotation
+(see docs/control.md "Yaw Derivative Source"). gyro Z measures the same rotation
 continuously; this works out the constant that maps one onto the other.
 
 Procedure:
