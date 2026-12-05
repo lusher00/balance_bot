@@ -34,7 +34,7 @@ Start with the row that matches what you're doing.
 | Device | Address (home) | Tailscale | Ports |
 | --- | --- | --- | --- |
 | BeagleBone Blue `boneblue-0` | `192.168.1.142` / `boneblue-0.local` | `boneblue-0` | 8888 dashboard · 8675 WebSocket · 3141 bridge status |
-| Raspberry Pi 5 `rp5-ubuntu` | `192.168.1.126` / `rp5-ubuntu.local` | the Pi's 100.x IP | 8080 tracker HUD + video · 8081 lidar |
+| Raspberry Pi 5 `rp5-ubuntu` | `192.168.1.126` / `rp5-ubuntu.local` | the Pi's 100.x IP | 8080 tracker HUD + video · 8081 lidar · 8082 SLAM map |
 
 The Pi and Bone are also linked over USB (`192.168.7.1` ↔ `192.168.7.2`) for robot-link.
 The Pi side is documented in the [hailo-tracker](https://github.com/lusher00/hailo-tracker) repo.

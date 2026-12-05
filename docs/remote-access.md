@@ -34,6 +34,7 @@ directly even if the Pi is down.
 | 3141 | Bone | bridge status HTTP (`server/server.js`) |
 | 8080 | Pi | tracker HUD, video (`/video`, `/video/N`), Pi panel |
 | 8081 | Pi | lidar daemon |
+| 8082 | Pi | SLAM bridge (slam_toolbox map + pose, `lds006-lidar-utils/slam`) |
 
 Tailscale carries every port, so nothing per-port has to be opened.
 
