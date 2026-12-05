@@ -718,7 +718,12 @@ static int parse_json_command(const char *json_cmd)
             sscanf(p + 4, "%f", &y);
         if ((p = strstr(json_cmd, "\"ttl_ms\":")))
             sscanf(p + 9, "%d", &ttl);
-        pi_drive_set(x, y, ttl);
+        /* "src":"hud" = the dashboard's drive pad: own slot, wins over
+         * the Pi while fresh (see pi_drive.c). */
+        if (strstr(json_cmd, "\"src\":\"hud\""))
+            pi_drive_set_hud(x, y, ttl);
+        else
+            pi_drive_set(x, y, ttl);
         return 0;
     }
 

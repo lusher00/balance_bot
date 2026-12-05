@@ -41,6 +41,27 @@ REC CSV likewise marks mid-recording changes with `# CHANGE` lines. Position
 fields on the dashboard always show the bot's values (red only while a typed
 value has not reached the bot).
 
+### Drive pad (Control tab)
+
+A touch pad for driving from a phone. It sends `{"type":"drive","src":"hud",...}`
+through the Pi-drive path with a short TTL, re-sent while held; release,
+socket close or disarm sends a zero. `src:"hud"` gives the pad its own slot in
+`pi_drive.c` that outranks the Pi while fresh, because robot-link relays the
+follower's commands (often zeros) at ~10 Hz and with one shared slot the two
+interleaved. When the pad expires the Pi applies again (`tests/test_pi_drive.c`).
+
+- **Lean / Target** picks the bot's `drive_mode`. Lean mode is sign-inverted on
+  the bot relative to Target mode, so the pad flips Lean so FWD is +enc in both.
+- **Forward: cam0 / cam1** picks the front. cam1 reverses drive only, not
+  steering. The video tags show `· FRONT` on the chosen camera.
+- Full pad equals full stick: it applies the bot's drive/turn scales.
+
+### Balance-bias box
+
+Reads `lean = measured - (setpoint - posIterm + posCorr + velDamp)`, i.e.
+pitch minus trim, and no longer requires the bot to be parked at its target.
+**⤓ RING** tries the Settings IP, then the page's host, then `boneblue-0.local`.
+
 ### Dashboard tabs
 
 Bottom-left there are two floating boxes, one per board, in the same shape.

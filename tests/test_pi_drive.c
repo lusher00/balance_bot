@@ -60,6 +60,21 @@ int main(void)
            pi_drive_get(&x, &y) ? "PASS" : "FAIL", PI_DRIVE_TTL_MIN_MS, pi_drive_get(&x, &y));
     failures += !pi_drive_get(&x, &y);
 
+    /* Dashboard pad outranks the Pi while fresh, then the Pi is back. */
+    pi_drive_set(0.0f, 0.0f, 300);
+    pi_drive_set_hud(0.3f, 0.5f, 100);
+    pi_drive_set(0.0f, 0.0f, 300);          /* Pi relays zeros after the pad */
+    pi_drive_get(&x, &y);
+    printf("%s pad wins over a later Pi command                           x=%.2f y=%.2f\n",
+           (x == 0.3f && y == 0.5f) ? "PASS" : "FAIL", x, y);
+    failures += !(x == 0.3f && y == 0.5f);
+    ts.tv_nsec = 160 * 1000000L;
+    nanosleep(&ts, NULL);
+    fresh = pi_drive_get(&x, &y);
+    printf("%s pad expired: Pi command applies again                      fresh=%d y=%.2f\n",
+           (fresh && y == 0.0f) ? "PASS" : "FAIL", fresh, y);
+    failures += !(fresh && y == 0.0f);
+
     pi_drive_set_gate(1);
     assert(pi_drive_gate() == 1);
     pi_drive_set_gate(0);

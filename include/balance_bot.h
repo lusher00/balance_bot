@@ -118,6 +118,14 @@
  * gyro, identical below 10 Hz (r=0.88, same sign). Five times the HF noise
  * into the duty through kd for no damping gained. */
 #define PITCH_D_SRC_DEFAULT 1
+/* Pitch complementary filter time constant, seconds (0 = use the DMP angle
+ * as is). Under hard wheel acceleration the DMP's accelerometer correction
+ * reads the push as tilt: ring 1796300366068 t=3742.5-3744.7 measured pitch
+ * ROSE 2.2 deg while the gyro said the body was rotating the other way at
+ * 4 deg/s -- ~8 deg of error, the loop chased it and the bot ran off. With a
+ * filter the gyro owns everything faster than tau and the DMP only corrects
+ * the slow drift. */
+#define PITCH_CF_TAU_DEFAULT 2.0f
 
 /* ── Stand-up kick ────────────────────────────────────────────────────────
  * Parked on the kickstand the robot rests at 17-20 deg, well outside
@@ -721,6 +729,7 @@ extern float g_yaw_taper_start;
  * the transmitter was on (state.yaw = yaw_target every tick). */
 void robot_nudge_yaw(float delta_deg);
 extern int g_pitch_d_src;
+extern float g_pitch_cf_tau;
 
 /* Stand-up kick. See KICK_ASSIST_DEFAULT. g_kick_request is the dashboard's
  * hold-to-kick: -1 / 0 / +1, set by IPC, cleared when the kick ends. */
@@ -817,6 +826,7 @@ typedef enum
 } pi_drive_state_t;
 
 void pi_drive_set(float x, float y, int ttl_ms);   /* IPC thread           */
+void pi_drive_set_hud(float x, float y, int ttl_ms); /* dashboard pad; outranks the Pi while fresh */
 int pi_drive_get(float *x, float *y);              /* 1 = fresh command    */
 void pi_drive_set_gate(int open);
 int pi_drive_gate(void);
@@ -1071,6 +1081,7 @@ typedef struct
     float yaw_turn_ff;      /* differential duty per unit of stick/Pi x while held */
     float yaw_taper_start;  /* |balance_output| where the yaw cap starts shrinking */
     int pitch_d_src;        /* 0 = differenced angle, 1 = gyro rate (PITCH_D_SRC_DEFAULT) */
+    float pitch_cf_tau;     /* s, gyro/DMP complementary filter; 0 = DMP only */
     int kick_assist;        /* 1 = allow the stand-up kick (see KICK_* below)    */
     float kick_max_deg;     /* assist refuses above this |theta - trim|          */
     float kick_duty;        /* duty it drives at, both wheels, same sign         */

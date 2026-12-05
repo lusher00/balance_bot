@@ -17,6 +17,8 @@ zone-scheduled controller configured entirely by its zones and scales.
 kp = 0.070
 ki = 0.020
 kd = 0.005
+cf_tau = 2.0           # pitch estimate: gyro/DMP complementary filter time
+                       # constant, s. 0 = raw DMP pitch. See Pitch estimate.
 
 [yaw]
 kp = 0.010
@@ -176,6 +178,47 @@ the *estimate* to be still, not just the gyro: "kickstand seen" needs out of
 bounds with theta steady within 1 deg for 1 s, and arming needs theta steady
 within 1 deg through the 250 ms hold. Rejections log
 `arm_at_boot: theta slewing ... NOT arming`.
+
+### Pitch estimate (`[pitch] cf_tau`)
+
+The DMP's pitch is referenced to the accelerometer, so when the wheels
+accelerate it reads the acceleration as tilt. In a run-away that misread is
+1-2 deg, the whole authority of the position loop, so the bot kept accelerating
+while the loop thought it was braking. `robot.c` now blends gyro and DMP:
+
+- gyro bias: mean of the first 2 s, then a 30 s low-pass
+- acceleration compensation: wheel acceleration (from `enc_velocity`, 0.2 s
+  low-pass) is removed from the DMP pitch as `atan(a/g)` before blending
+- `theta = a*(theta + (rate - bias)*dt) + (1-a)*dmp_pitch`, `a = tau/(tau+dt)`;
+  resyncs to the DMP when `cf_tau <= 0`, during the first 2 s, or if they
+  disagree by more than 15 deg
+
+### Position-loop authority
+
+The hold can only lean the bot as far as `lead_max / scale_d` (the carrot caps
+the error the spring sees) plus `pos_i_max`. With `lead_max 120`, `scale_d 180`,
+`pos_i_max 0.5` that was about 1.2 deg, less than the trim drift (0.3-1.4) and
+IMU misreads (1-2 deg) seen in practice, so the bot crept off at a steady speed.
+Current values (`config/overrides.conf`): `lead_max 300`, `pos_i_max 1.5`
+(about 3.2 deg), `yield_ms 0` (push-yield off: it re-homed the spot whenever a
+Follow turn saturated velDamp), `vel_scale_stop 4.5`, `pos_ki 0.001`. Stiffness
+near the spot is unchanged. If slow rocking returns, try `lead_max` ~200.
+
+### Changing values live
+
+`tools/bbset.py` sends config over the WebSocket (`ws://boneblue-0.local:8675`),
+no restart:
+
+```bash
+python3 tools/bbset.py pos lead_max=300 pos_i_max=1.5 yield_ms=0
+python3 tools/bbset.py trim 0.756
+python3 tools/bbset.py pid pitch 0.14 0.035 0.01   # kp ki kd, all three required
+python3 tools/bbset.py gyro_scale 2.0
+python3 tools/bbset.py --dry pos yield_ms=0          # print the JSON only
+```
+
+No motion, arm or kick commands. Live values are lost on restart unless they
+are also in `config/overrides.conf` (apply with `tools/push_conf.sh`).
 
 ### Backing it up
 

@@ -201,7 +201,10 @@ def main():
     peak_a = max((abs(r[ai]) for r in first), default=float('nan'))
     print('reversal: speed crossed zero after %s   amps in first 200 ms: mean %.2f, peak %.2f'
           % ('%.0f ms' % ((cross[0] - t_rev) * 1000) if cross else 'NEVER within %d ms' % ms, mean_a, peak_a))
-    if cross:
+    if v_end == 0:
+        print('  WARNING: wheel was not turning at the end of the fwd phase (0 qpps) --'
+              ' nothing to reverse. Is the balance_bot service stopped? Is this motor connected?')
+    if cross and v_end != 0 and cross[0] > t_rev:
         decel_rev = abs(v_end) / (cross[0] - t_rev)
         print('  decel under reverse duty: %.0f qpps/s' % decel_rev)
     if len(coast) > 5:

@@ -797,7 +797,12 @@ static int encode_set_max_current(uint8_t *buffer, uint8_t address, uint8_t cmd,
 	buffer[bytes++] = address;
 	buffer[bytes++] = cmd;
 	bytes += encode_uint32(buffer, bytes, max_10ma);
-	bytes += encode_uint32(buffer, bytes, 0u);
+	/* Second word is the MINIMUM (negative / braking) current limit, signed.
+	 * It was sent as 0, which caps braking current at 0 A: a duty command
+	 * against rolling wheels then delivers ~0 / slightly negative amps and
+	 * the wheel freewheels -- the "no braking" seen in every fall
+	 * (TUNING_LOG 2026-10-10, ring 1796219891505). Mirror the max instead. */
+	bytes += encode_uint32(buffer, bytes, (uint32_t)(-(int32_t)max_10ma));
 	bytes += encode_checksum(buffer, bytes);
 
 	return bytes;

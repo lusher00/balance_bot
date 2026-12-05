@@ -243,6 +243,7 @@ void robot_nudge_yaw(float delta_deg)
 }
 float g_yaw_taper_start = YAW_TAPER_START_DEFAULT;
 int g_pitch_d_src = PITCH_D_SRC_DEFAULT;
+float g_pitch_cf_tau = PITCH_CF_TAU_DEFAULT;
 
 /* Stand-up kick. See KICK_ASSIST_DEFAULT in balance_bot.h for the fencing. */
 int g_kick_assist = KICK_ASSIST_DEFAULT;
@@ -422,6 +423,55 @@ static void imu_interrupt(void)
     imu_apply_transform(&mpu_data, &t, &g_imu_offsets);
 
     state.theta = t.pitch;         // deg
+    {
+        /* Complementary filter, see PITCH_CF_TAU_DEFAULT. The raw gyro has a
+         * ~-1.2 deg/s bias the DMP hides (rings 12-03): learn it as the mean
+         * of the first 2 s, then track it with a 30 s time constant -- pitch
+         * is bounded, so its long-run rate is zero. Resyncs to the DMP when
+         * off (tau 0), at start, and if the two ever part by > 15 deg (falls,
+         * pick-ups), so it can never hold a stale angle. */
+        static float cf = 0.0f, bias = 0.0f;
+        static int n = 0;
+        const float dt = 1.0f / (float)SAMPLE_RATE_HZ;
+        const float rate = t.pitch_dot;
+
+        /* Acceleration compensation (2026-12-04, ring 1796393953423). The
+         * filter alone cannot fix SUSTAINED acceleration: 1032-1035 s the
+         * wheels sped up steadily for 3 s (~0.25 m/s^2) and the DMP angle,
+         * which is accelerometer-referenced, read the push as ~1.4 deg of
+         * backward lean for as long as it lasted -- the loop thought it was
+         * already braking and never leaned harder. The wheels know the
+         * acceleration exactly: remove atan(a/g) from the DMP angle before it
+         * corrects the gyro. Forward (+enc) acceleration reads as +pitch, so
+         * it is subtracted. enc_velocity is (qppsL+qppsR)/10, i.e. 5x the
+         * mean wheel qpps. */
+        static float acc = 0.0f, prev_v = 0.0f;
+        {
+            const float v = state.enc_velocity;
+            const float a_raw = (v - prev_v) / dt * 5.0f * (MM_PER_TICK / 1000.0f); /* m/s^2 */
+            prev_v = v;
+            acc += (a_raw - acc) * (dt / 0.2f);                     /* 0.2 s low-pass */
+            if (!state.armed) acc = 0.0f;
+        }
+        const float dmp_pitch = t.pitch - atanf(acc / 9.81f) * RAD_TO_DEG;
+        if (n < 2 * SAMPLE_RATE_HZ)
+        {
+            n++;
+            bias += (rate - bias) / (float)n;
+        }
+        else
+            bias += (rate - bias) * (dt / 30.0f);
+        const float tau = g_pitch_cf_tau;
+        if (tau <= 0.0f || n < 2 * SAMPLE_RATE_HZ || fabsf(cf - dmp_pitch) > 15.0f)
+            cf = dmp_pitch;
+        else
+        {
+            const float a = tau / (tau + dt);
+            cf = a * (cf + (rate - bias) * dt) + (1.0f - a) * dmp_pitch;
+        }
+        if (tau > 0.0f)
+            state.theta = cf;
+    }
     state.theta_dot = t.pitch_dot; // deg/s
     state.psi = t.yaw;             // deg
     state.psi_dot = t.yaw_dot;     // deg/s, gyro Z -- the steering loop's D source
@@ -764,8 +814,10 @@ static void looplog_write_config(FILE *f)
     fprintf(f, "# yaw_gyro_scale=%g (0 = D from encoders)\n", g_yaw_gyro_scale);
     fprintf(f, "# yaw_mixer: max_authority=%g max_authority_turn=%g turn_ff=%g taper_start=%g\n",
             g_yaw_max_authority, g_yaw_max_authority_turn, g_yaw_turn_ff, g_yaw_taper_start);
-    fprintf(f, "# pitch_d_src=%d (0 = differenced angle, 1 = gyro)  hold_after_oob_ms=%d\n",
-            g_pitch_d_src, g_pos_config.hold_after_oob_ms);
+    fprintf(f, "# pitch_d_src=%d (0 = differenced angle, 1 = gyro)  hold_after_oob_ms=%d  pitch_cf_tau=%g\n",
+            g_pitch_d_src, g_pos_config.hold_after_oob_ms, g_pitch_cf_tau);
+    /* Which fixes this binary carries, so a ring says what build made it. */
+    fprintf(f, "# build: %s %s accel_comp=1 ff_ramp=1 runaway_vel=50 stall_cut=1 pose_rehome=1\n", __DATE__, __TIME__);
     fprintf(f, "# push_yield: yield_ms=%d yield_damp_gain=%g yield_err_ticks=%d (pos_hold: 1=hold 2=ramp 3=yield)\n",
             g_pos_config.yield_ms, g_pos_config.yield_damp_gain, g_pos_config.yield_err_ticks);
     fprintf(f, "# theta_trim=%g oob_angle_deg=%g reengage_deg=%g reengage_rate=%g\n",
@@ -1708,6 +1760,59 @@ void robot_run(void)
             g_oob_cut = 1; /* in range but not calm: keep waiting */
         else
             g_oob_cut = 0;
+
+        /* Runaway cutoff (2026-12-03, ring 1796299374299). Hard acceleration
+         * fools the accelerometer half of the pitch estimate into reading
+         * "upright" while the bot is really leaning ~8 deg, so the angle
+         * cutoff above never fires and the loop drives it away: 9 -> 120+
+         * ticks/tick in 2 s, then again at 250 after an auto re-engage, into
+         * a wall. Balancing and hard pushes peak near 40. Sustained speed
+         * past RUNAWAY_VEL cuts the motors and LATCHES until disarm, so it
+         * cannot re-engage into a second dash. */
+        {
+#define RUNAWAY_VEL 50.0f     /* ticks/tick; pushes peak ~40. 70 missed a 68-tick run (ring 1796416588119) */
+#define RUNAWAY_TICKS 20      /* 0.2 s at 100 Hz */
+            static int fast_ticks = 0;
+            static int runaway_latched = 0;
+            if (!state.armed)
+            {
+                runaway_latched = 0;
+                fast_ticks = 0;
+            }
+            else if (!runaway_latched)
+            {
+                fast_ticks = (fabsf(state.enc_velocity) > RUNAWAY_VEL) ? fast_ticks + 1 : 0;
+                if (fast_ticks >= RUNAWAY_TICKS)
+                {
+                    runaway_latched = 1;
+                    LOG_WARN("RUNAWAY: wheel speed %.0f ticks/tick for %d ms -- motors cut, "
+                             "disarm and re-arm to resume", state.enc_velocity,
+                             fast_ticks * 1000 / SAMPLE_RATE_HZ);
+                }
+            }
+            /* STALL: full duty with the wheels not turning = pinned against
+             * something. Ring 1796423357368/1796423423422: 35 s at duty 1.0,
+             * ~5 A, encoders frozen, pitch inside oob so nothing stopped it. */
+            static int stall_ticks = 0;
+            if (!state.armed)
+                stall_ticks = 0;
+            else if (!runaway_latched)
+            {
+                const int pinned = (fabsf(last_left_duty) > 0.8f || fabsf(last_right_duty) > 0.8f) &&
+                                   fabsf(state.enc_velocity) < 1.0f;
+                stall_ticks = pinned ? stall_ticks + 1 : 0;
+                if (stall_ticks >= 2 * SAMPLE_RATE_HZ)
+                {
+                    runaway_latched = 1;
+                    LOG_WARN("STALL: duty %.2f/%.2f with wheels stopped for 2 s -- motors cut, "
+                             "disarm and re-arm to resume", last_left_duty, last_right_duty);
+                }
+            }
+            if (runaway_latched)
+                g_oob_cut = 1;
+#undef RUNAWAY_VEL
+#undef RUNAWAY_TICKS
+        }
         g_log_oob = g_oob_cut;
         g_log_kick = 0;
         if (g_oob_cut)
@@ -2522,8 +2627,32 @@ void robot_run(void)
 
             /* Only take over once there is something to apply, so a zero pose
              * leaves the hold loop completely untouched. */
-            if (fabsf(state.pose_lean) > 0.0005f || fabsf(pose_ramp) > 0.0005f)
+            static int pose_was_active = 0;
+            const int pose_active = fabsf(state.pose_lean) > 0.0005f || fabsf(pose_ramp) > 0.0005f;
+            if (pose_active)
+            {
                 state.theta_ref = pose_ramp;
+                /* Lean-drive: the hold loop kept its OLD spot and kept winding
+                 * its integrator underneath the pose, then took over with its
+                 * whole stale correction the tick the pose reached 0 -- a 5 deg
+                 * setpoint step that snapped the bot back toward the old spot
+                 * (ring 1796428089928, 6453.6 and 6477.6: setpoint 0.86 ->
+                 * -4.41, encErr 1278). Wherever the pose leaves us is home. */
+                state.enc_pos_target = state.enc_pos;
+                pos_integ = 0.0f;
+                pos_last_correction = 0.0f;
+                vel_damp_filt = 0.0f;
+                carrot_valid = 0; carrot_v = 0.0f; carrot_arrived = 0;
+            }
+            else if (pose_was_active && state.armed)
+            {
+                /* Released: ease the hold back in from zero over the post-OOB
+                 * ramp window instead of handing it the wheel at full gain. */
+                const uint64_t now_us = rc_nanos_since_boot() / 1000ULL;
+                pos_hold_until_us = now_us;
+                pos_hold_ramp_end_us = now_us + (uint64_t)g_pos_config.hold_after_oob_ms * 1000ULL;
+            }
+            pose_was_active = pose_active;
         }
 
         // Saturate references before the next ISR reads them

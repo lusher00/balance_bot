@@ -163,3 +163,37 @@ Each metric prints against a stated threshold, followed by a prioritised list of
 what to try next. Comparison mode also diffs the config the two runs were
 recorded under, so "did that help?" and "what did I actually change?" are
 answered together.
+
+## Safety cutoffs
+
+Both latch `g_oob_cut` (motors coast) until disarm and re-arm, and log a
+`WARN`, so the bot cannot re-engage into a second dash.
+
+- **Runaway:** `|enc_velocity| > 50` ticks/tick for 0.2 s (`RUNAWAY:`). Pushes
+  peak around 40. Fast driving trips it too.
+- **Stall:** `|duty| > 0.8` on either wheel with `|enc_velocity| < 1` for 2 s
+  (`STALL:`). Before this, a bot pinned against an obstacle sat at full duty
+  and ~5 A for 35 s because its pitch was inside the OOB angle.
+
+Constants are in the cutoff block in `src/robot.c` (`RUNAWAY_VEL`, `RUNAWAY_TICKS`).
+
+## Lean pose and re-homing
+
+The lean/pose control writes `theta_ref` directly, which commands
+acceleration. While a pose is active the position hold re-homes its target to
+the wheels every tick and clears its integrator and carrot. When the pose
+returns to zero the hold ramps back in from zero over `hold_after_oob_ms` and
+holds where the bot stopped. Before this it kept the old spot and took over
+with its whole stale correction the moment the pose hit zero: a 5 deg setpoint
+step that snapped the bot back toward where it started.
+
+## Checking which build is on the bot
+
+Every ring segment's header has a line like
+
+```
+# build: Dec  4 2026 17:35:55 accel_comp=1 ff_ramp=1 runaway_vel=50 stall_cut=1 pose_rehome=1
+```
+
+No `# build:` line, or missing tags, means the bot runs an older binary: sync
+and `make install`.

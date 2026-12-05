@@ -48,6 +48,7 @@
 #include "roboclaw_estop.h"
 #include "roboclaw_estop.h"
 #include <string.h>
+#include <math.h>
 #include <stdint.h>
 #include <pthread.h>
 
@@ -408,8 +409,17 @@ int motor_hal_set_both(float left, float right)
         const float ff = g_motor_config.friction_ff;
         if (ff > 0.0f)
         {
-            if (left > 0.002f) left += ff; else if (left < -0.002f) left -= ff;
-            if (right > 0.002f) right += ff; else if (right < -0.002f) right -= ff;
+            /* Ramped in over |cmd| 0..FF_RAMP, not stepped at 0.002. A step
+             * turned every zero crossing into a 2*ff (0.10) duty jump: ring
+             * 1796413373564 parked, the loop's command dithers +-0.04 around
+             * zero every ~40 ms (gyro noise through D), and the motors got a
+             * +-0.05..0.09 bang-bang -- the jitter. Full ff is still applied
+             * to any command above FF_RAMP, so breakaway is unchanged. */
+            const float FF_RAMP = 0.03f;
+            const float kl = fminf(fabsf(left) / FF_RAMP, 1.0f);
+            const float kr = fminf(fabsf(right) / FF_RAMP, 1.0f);
+            left += copysignf(ff * kl, left);
+            right += copysignf(ff * kr, right);
             if (left > 1.0f)
                 left = 1.0f;
             if (left < -1.0f)

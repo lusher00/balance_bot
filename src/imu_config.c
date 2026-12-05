@@ -145,7 +145,11 @@ void imu_apply_transform(const rc_mpu_data_t *raw, imu_transform_t *out,
     out->pitch_dot = -raw->gyro[gyro_idx] * RAD_TO_DEG;
 
     out->yaw = raw->dmp_TaitBryan[TB_YAW_Z] * RAD_TO_DEG - offsets->yaw_offset;
-    out->yaw_dot = raw->gyro[2] * RAD_TO_DEG;
+    /* Yaw = rotation about the vertical. Upright, gravity lies in the Y/Z
+     * plane for pitch_axis 1 (Y up), so vertical is Y. gyro[2] here was roll
+     * (Z runs front-to-back). 2026-11-30 rings: the old Z "yaw" flipped sign
+     * against the encoder heading rate between runs and read 10-40x low. */
+    out->yaw_dot = raw->gyro[offsets->pitch_axis == 1 ? 1 : 2] * RAD_TO_DEG;
 
     out->roll = raw->dmp_TaitBryan[TB_PITCH_X] * RAD_TO_DEG;
     out->roll_dot = raw->gyro[0] * RAD_TO_DEG;

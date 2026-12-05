@@ -803,6 +803,35 @@
 
     /* Small variant: sits inline with a label like any other field control. */
     .seg-group.seg-sm { display: inline-flex; flex: 0 0 auto; }
+
+    /* ── Drive pad (Control tab) ─────────────────────────────────────────────
+     * A thumb joystick for driving from a phone. touch-action:none stops the
+     * page scrolling or zooming under the thumb; the pad is square and capped
+     * so it fits one-handed on a phone and does not swamp a laptop. */
+    #drive-card .joy-wrap { display: flex; justify-content: center; margin: 10px 0 6px; }
+    #joy-pad {
+      position: relative; width: min(78vw, 300px); aspect-ratio: 1 / 1;
+      border-radius: 50%; touch-action: none; user-select: none; -webkit-user-select: none;
+      background: radial-gradient(circle, rgba(0,200,255,.10) 0 18%, rgba(255,255,255,.03) 19% 100%);
+      border: 2px solid rgba(255,255,255,.14); cursor: grab;
+    }
+    #joy-pad::before, #joy-pad::after {
+      content: ''; position: absolute; background: rgba(255,255,255,.08); pointer-events: none;
+    }
+    #joy-pad::before { left: 50%; top: 6%; bottom: 6%; width: 1px; }
+    #joy-pad::after  { top: 50%; left: 6%; right: 6%; height: 1px; }
+    #joy-pad.live { border-color: var(--accent); cursor: grabbing; }
+    #joy-pad.blocked { opacity: .45; }
+    #joy-knob {
+      position: absolute; left: 50%; top: 50%; width: 30%; height: 30%;
+      margin: -15% 0 0 -15%; border-radius: 50%; pointer-events: none;
+      background: rgba(0,200,255,.25); border: 2px solid var(--accent);
+      transition: transform .12s ease-out;
+    }
+    #joy-pad.live #joy-knob { transition: none; background: rgba(0,200,255,.55); }
+    #joy-pad .joy-lbl { position: absolute; font-size: 10px; color: var(--txt3); pointer-events: none; }
+    #joy-status { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+    #drive-card .seg-btn { padding-top: 10px; padding-bottom: 10px; }
     .seg-group.seg-sm .seg-btn { flex: 0 0 auto; padding: 4px 12px; font-size: 10px; }
     .pos-mode {
       display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -1699,6 +1728,55 @@
         </div>
       </div>
 
+      <!-- Drive pad: steer and move from the phone. Uses the bot's existing
+           Pi-drive path ({type:'drive'} with a short TTL), so it needs no
+           firmware change and stops by itself if the page or WiFi dies. -->
+      <div class="card" id="drive-card">
+        <div class="row spaced" style="margin-bottom:8px">
+          <div class="card-title" style="margin:0">Drive</div>
+          <span id="joy-status">&ndash;</span>
+        </div>
+        <div class="seg-group" id="joy-mode-seg">
+          <button class="seg-btn active" data-drive="0" onclick="setDriveMode(0)">Lean</button>
+          <button class="seg-btn" data-drive="1" onclick="setDriveMode(1)">Target (auto-brake)</button>
+        </div>
+        <div class="row" style="gap:8px;align-items:center;margin-top:8px">
+          <span style="font-size:11px;color:var(--txt2)">Forward</span>
+          <div class="seg-group" id="joy-front-seg" style="flex:1">
+            <button class="seg-btn" data-front="0" onclick="joySetFront(0)">cam0</button>
+            <button class="seg-btn" data-front="1" onclick="joySetFront(1)">cam1</button>
+          </div>
+        </div>
+        <div class="joy-wrap">
+          <div id="joy-pad">
+            <span class="joy-lbl" style="top:4%;left:50%;transform:translateX(-50%)">FWD</span>
+            <span class="joy-lbl" style="bottom:4%;left:50%;transform:translateX(-50%)">BACK</span>
+            <span class="joy-lbl" style="left:4%;top:50%;transform:translateY(-50%)">L</span>
+            <span class="joy-lbl" style="right:4%;top:50%;transform:translateY(-50%)">R</span>
+            <div id="joy-knob"></div>
+          </div>
+        </div>
+        <div class="seg-group" id="joy-speed-seg">
+          <button class="seg-btn" data-spd="0.4" onclick="joySetSpeed(0.4)">Slow</button>
+          <button class="seg-btn" data-spd="0.7" onclick="joySetSpeed(0.7)">Normal</button>
+          <button class="seg-btn" data-spd="1" onclick="joySetSpeed(1)">Sport</button>
+        </div>
+        <div id="joy-scale-note" style="font-size:9px;color:var(--txt3);margin-top:4px;font-family:var(--mono)"></div>
+        <div style="font-size:9px;color:var(--txt3);margin-top:8px">
+          Works like the controller's left stick: up/down drives, left/right turns,
+          scaled by the same drive/turn scale (RC tab) and Slow/Normal/Sport
+          multipliers as the transmitter. Use the ARM button at the top.
+          Hold and drag to drive; <b>let go and it stops commanding</b> (commands
+          also expire after 0.3 s if the page or WiFi drops). Needs the bot armed.
+          Opens the Pi Drive gate while you hold it and shuts it again on release;
+          while held it overrides the Pi follower.
+          A transmitter stick off centre always wins.
+          <b>Lean</b>: up/down tilts the bot, so release means &ldquo;stand up&rdquo;,
+          not &ldquo;stop&rdquo;. <b>Target</b>: up/down sets speed and the bot brakes
+          itself on release.
+        </div>
+      </div>
+
       <div class="card" id="ctl-live-card">
         <div class="row spaced" style="margin-bottom:10px">
           <div class="card-title" style="margin:0">Live Status</div>
@@ -1815,12 +1893,12 @@
           <div class="video-wrap" id="video-wrap-0">
             <img id="video-feed-0" alt="">
             <canvas id="cat-canvas"></canvas>
-            <span class="video-tag">cam0</span>
+            <span class="video-tag" id="video-tag-0">cam0</span>
             <div class="video-no">cam0: no feed</div>
           </div>
           <div class="video-wrap" id="video-wrap-1">
             <img id="video-feed-1" alt="">
-            <span class="video-tag">cam1</span>
+            <span class="video-tag" id="video-tag-1">cam1</span>
             <div class="video-no">cam1: no feed</div>
           </div>
         </div>
@@ -3352,6 +3430,7 @@
         }, 5000);
       };
       ws.onclose = ws.onerror = () => {
+        joyStop();   // a dead socket must not leave the drive pad 'held'
         setConnStatus(false);
         clearInterval(pingInterval);
         // schedule reconnect
@@ -4622,8 +4701,13 @@
        * NOT trim. With the carrot and integrator both on their limits the
        * reading pins (e.g. 0.80 + 0.50 = 1.30 deg) no matter how often the trim
        * is changed, so applying it just walks the trim away from correct. */
-      const home = Math.abs(d.encError) <= biasEst.homeTicks;
-      const quiet = state.armed && p.enabled && d.enabled && !driving && home &&
+      /* 2026-12-02: no longer requires parking AT the target. An out-of-trim
+       * bot never parks there: the integrator rails and the position push
+       * holds it short of home (ring 1796219634083: encError sat at -111,
+       * posIterm 0.5), so the box sat on "collecting" forever and never
+       * offered trim. The lean below now subtracts the position terms, so it
+       * reads correctly wherever the bot is standing. */
+      const quiet = state.armed && p.enabled && d.enabled && !driving &&
                     Math.abs(p.measurement) <= biasEst.maxTheta &&
                     Math.abs(d.encVel) <= biasEst.quietVel;
 
@@ -4650,7 +4734,13 @@
            * median thetaAdj +0.19 (reads as "trimmed") while the robot sat at
            * -0.71 against a +0.19 setpoint -- 0.90 deg out. That is why the
            * box never asked for trim. */
-          lean: p.measurement - p.setpoint,
+          /* 2026-12-02: measured pitch minus the TRIM, not minus the
+           * setpoint. setpoint = trim + posIterm - posCorr - velDamp, so when
+           * the integrator rails it moves the setpoint onto the robot and
+           * (meas - setpoint) reads ~0 = "trimmed" while the trim is a full
+           * degree out. Standing still, the bot balances where gravity says;
+           * the trim error is that angle minus the trim. */
+          lean: p.measurement - (p.setpoint - d.posIterm + d.posCorr + d.velDamp),
           iterm: d.posIterm,
           corr: -d.posCorr,      // posCorr enters theta_ref negated; see the CSV preamble
           railed: Math.abs(d.posIterm) >= 0.98 * iMax ? 1 : 0,
@@ -4711,8 +4801,7 @@
         set('bias-sub', '&nbsp;');
         set('bias-verdict', 'collecting', 'var(--txt3)');
         set('bias-detail',
-            'Needs ' + biasEst.minSec + 's of the robot armed, balancing and parked at its target ' +
-            '(|err| &le; ' + biasEst.homeTicks + ' ticks) ' +
+            'Needs ' + biasEst.minSec + 's of the robot armed, balancing and standing still ' +
             '(|wheel vel| &le; ' + biasEst.quietVel.toFixed(0) + ', sticks centred).<br>' +
             'Have ' + span.toFixed(1) + 's / ' + biasEst.buf.length + ' samples.');
         set('bias-qual', '');
@@ -4948,6 +5037,159 @@
       state.piGate = on;
       sendCmd({ type: 'pi_drive', value: !!on });
     }
+    /* ── Drive pad ───────────────────────────────────────────────────────────
+     * Sends the same {type:'drive', x:turn, y:drive, ttl_ms} the Pi follower
+     * sends, so it gets drive_mode, drive_rate and turn_rate exactly as the
+     * stick does (robot.c). Dead-man by construction: commands go out every
+     * JOY_PERIOD_MS only while a finger is down, each lives JOY_TTL_MS, and
+     * every way the hold can end (lift, cancel, tab hidden, blur, socket
+     * close, disarm) sends a zero and stops. src:'hud' puts these in their
+     * own slot on the bot, which outranks the Pi follower while fresh. */
+    const JOY_PERIOD_MS = 80, JOY_TTL_MS = 300, JOY_DEADBAND = 0.08;
+    const joy = {
+      active: false, id: null, x: 0, y: 0, timer: null, openedGate: false,
+      // Speed mode, as the transmitter's switch: input_sbus.c SPEED_*_SCALE.
+      front: localStorage.getItem('bbot.joy.front') === '1' ? 1 : 0,
+      mode: [0.4, 0.7, 1].includes(Number(localStorage.getItem('bbot.joy.mode')))
+            ? Number(localStorage.getItem('bbot.joy.mode')) : 0.7,
+    };
+    function joySetFront(c) {
+      joy.front = c === 1 ? 1 : 0;
+      localStorage.setItem('bbot.joy.front', String(joy.front));
+      document.querySelectorAll('#joy-front-seg .seg-btn').forEach(b =>
+        b.classList.toggle('active', Number(b.dataset.front) === joy.front));
+      for (const i of [0, 1]) {
+        const t = document.getElementById('video-tag-' + i);
+        if (t) t.textContent = 'cam' + i + (i === joy.front ? ' · FRONT' : '');
+      }
+    }
+    function joySetSpeed(m) {
+      joy.mode = m;
+      localStorage.setItem('bbot.joy.mode', String(m));
+      document.querySelectorAll('#joy-speed-seg .seg-btn').forEach(b =>
+        b.classList.toggle('active', Number(b.dataset.spd) === m));
+      joyScaleNote();
+    }
+    /* Same shaping as an SBUS stick (input_sbus.c): deflection x drive_scale
+     * or turn_scale, x the speed-mode multiplier. The Pi path does not apply
+     * those on the bot, so the pad applies them here; that way full pad and
+     * full stick ask for the same lean / speed / turn rate. */
+    function joyScales() {
+      const ds = Number(sbusCfg.drive_scale), ts = Number(sbusCfg.turn_scale);
+      return { d: (isFinite(ds) ? ds : 0.25) * joy.mode,
+               t: (isFinite(ts) ? ts : 1.0) * joy.mode };
+    }
+    function joyScaleNote() {
+      const el = document.getElementById('joy-scale-note');
+      if (!el) return;
+      const k = joyScales();
+      el.textContent = `full pad: drive ${k.d.toFixed(2)} (` +
+        (posCfg.drive_mode == 1 ? 'of drive_rate' : (k.d * 17).toFixed(1) + '° lean') +
+        `), turn ${k.t.toFixed(2)} × ${sbusCfg.turn_rate}°/s`;
+    }
+    function joySend() {
+      if (!joy.active) return;
+      if (!state.armed) { joyStop(); return; }
+      const k = joyScales();
+      /* Lean mode is sign-inverted on the bot relative to Target mode:
+       * robot.c sets theta_ref = +drive * MAX_THETA_REF, but +pitch is a lean
+       * toward -enc, so +drive rolls the bot toward -enc, while Target mode
+       * advances the target toward +enc. Ring 1796434404912: drive -0.05
+       * (sp -0.09) accelerated steadily to +25 ticks/s; drive +0.04 (sp +1.4)
+       * decelerated toward -enc. The transmitter hides this with
+       * drive_invert=1. Flip here so FWD on the pad is the same way in both
+       * modes (the Target-mode direction, +enc). */
+      const lean = Number(document.querySelector('#joy-mode-seg .seg-btn.active')?.dataset.drive ?? 0) === 0;
+      /* Forward = the camera picked on the card. cam0 = +enc (Target-mode
+       * forward); cam1 reverses drive only. Steering is NOT flipped: a
+       * clockwise turn is clockwise whichever end you call the front. */
+      const y = (lean ? -1 : 1) * (joy.front === 1 ? -1 : 1) * joy.y * k.d;
+      sendCmd({ type: 'drive', src: 'hud', x: +(joy.x * k.t).toFixed(3),
+                y: +y.toFixed(3), ttl_ms: JOY_TTL_MS });
+    }
+    function joyKnob() {
+      const k = document.getElementById('joy-knob');
+      // The knob travels to the rim: 0.5 pad radius = 1.0 deflection, and the
+      // knob is 30% of the pad, so (50-15)/30 = 117% of its own size.
+      if (k) k.style.transform = `translate(${joy.x * 117}%, ${-joy.y * 117}%)`;
+    }
+    function joyRead(e) {
+      const pad = document.getElementById('joy-pad');
+      const r = pad.getBoundingClientRect();
+      const R = r.width / 2 * 0.85;                 // full deflection a bit inside the rim
+      let nx = (e.clientX - (r.left + r.width / 2)) / R;
+      let ny = -(e.clientY - (r.top + r.height / 2)) / R;
+      const m = Math.hypot(nx, ny);
+      if (m > 1) { nx /= m; ny /= m; }
+      const db = v => Math.abs(v) < JOY_DEADBAND ? 0
+        : Math.sign(v) * (Math.abs(v) - JOY_DEADBAND) / (1 - JOY_DEADBAND);
+      joy.x = db(nx); joy.y = db(ny);
+      joyKnob();
+    }
+    function joyDown(e) {
+      e.preventDefault();
+      if (joy.active) return;
+      if (!state.armed) { joyFlash('ARM FIRST', 'var(--orange)'); return; }
+      const pad = e.currentTarget;
+      try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+      joy.active = true; joy.id = e.pointerId;
+      pad.classList.add('live');
+      if (!state.piGate) { setPiGate(true); joy.openedGate = true; }
+      joyRead(e);
+      joySend();
+      joy.timer = setInterval(joySend, JOY_PERIOD_MS);
+    }
+    function joyMove(e) {
+      if (!joy.active || e.pointerId !== joy.id) return;
+      e.preventDefault();
+      joyRead(e);
+    }
+    function joyStop() {
+      if (!joy.active) return;
+      joy.active = false; joy.id = null;
+      clearInterval(joy.timer); joy.timer = null;
+      joy.x = joy.y = 0; joyKnob();
+      document.getElementById('joy-pad')?.classList.remove('live');
+      sendCmd({ type: 'drive', src: 'hud', x: 0, y: 0, ttl_ms: 100 });
+      if (joy.openedGate) { setPiGate(false); joy.openedGate = false; }
+    }
+    let joyFlashUntil = 0;
+    function joyFlash(txt, color) {
+      const el = document.getElementById('joy-status');
+      if (el) { el.textContent = txt; el.style.color = color; }
+      joyFlashUntil = Date.now() + 1500;
+    }
+    function joyStatus() {
+      const pad = document.getElementById('joy-pad');
+      if (pad) pad.classList.toggle('blocked', !state.armed);
+      if (Date.now() < joyFlashUntil) return;
+      const el = document.getElementById('joy-status');
+      if (!el) return;
+      let txt, col = 'var(--txt2)';
+      if (!state.armed)                  { txt = 'DISARMED'; col = 'var(--txt3)'; }
+      else if (state.piState === 'stick') { txt = 'STICK HAS CONTROL'; col = 'var(--orange)'; }
+      else if (joy.active)               { txt = state.piState === 'applying' ? 'DRIVING' : 'starting…';
+                                           col = 'var(--accent)'; }
+      else                               { txt = 'READY'; col = 'var(--green)'; }
+      el.textContent = txt; el.style.color = col;
+    }
+    function joyInit() {
+      const pad = document.getElementById('joy-pad');
+      if (!pad) return;
+      pad.addEventListener('pointerdown', joyDown);
+      pad.addEventListener('pointermove', joyMove);
+      ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev =>
+        pad.addEventListener(ev, e => { if (e.pointerId === joy.id) joyStop(); }));
+      pad.addEventListener('contextmenu', e => e.preventDefault());
+      window.addEventListener('blur', joyStop);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) joyStop(); });
+      joySetSpeed(joy.mode);
+      joySetFront(joy.front);
+      setInterval(() => { joyStatus(); joyScaleNote(); }, 200);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', joyInit);
+    else joyInit();
+
     function setMotorMode(m) {
       state.motorMode = m;
       sendCmd({ type: 'set_motor_config', mode: m });
@@ -6020,7 +6262,7 @@
       syncDriveSeg(m);
     }
     function syncDriveSeg(m) {
-      document.querySelectorAll('#drive-seg .seg-btn').forEach(b =>
+      document.querySelectorAll('#drive-seg .seg-btn, #joy-mode-seg .seg-btn').forEach(b =>
         b.classList.toggle('active', Number(b.dataset.drive) === Number(m)));
     }
 
@@ -7292,11 +7534,19 @@
        * the IP from Settings. serve_web.py sends CORS for this endpoint. */
       const ip = (document.getElementById('cfg-bbb-ip')?.value || '').trim();
       const sameOrigin = location.protocol.startsWith('http') && location.port === '8888';
-      const base = sameOrigin ? '' : (ip ? `http://${ip}:8888` : null);
-      if (base === null) { say('set the bot host in Settings to download the ring', 'var(--orange)'); return; }
+      /* Try every plausible address, not just Settings: a stale host there
+       * made the button fail with "Failed to fetch" while the server itself
+       * was fine (2026-12-03). */
+      const hosts = [...new Set([ip, location.hostname, 'boneblue-0.local'].filter(Boolean))];
+      const bases = sameOrigin ? [''] : hosts.map(h => `http://${h}:8888`);
       say('fetching ring…');
       try {
-        const res = await fetch(base + '/bbot_ring.csv?sec=' + sec, { cache: 'no-store' });
+        let res = null, lastErr = null;
+        for (const base of bases) {
+          try { res = await fetch(base + '/bbot_ring.csv?sec=' + sec, { cache: 'no-store' }); break; }
+          catch (e) { lastErr = e; }
+        }
+        if (!res) throw lastErr || new Error('no bot address');
         if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).trim().slice(0, 100));
         const blob = await res.blob();
         const a = document.createElement('a');

@@ -95,6 +95,7 @@ void robot_config_defaults(robot_config_t *c)
     c->yaw_turn_ff = YAW_TURN_FF_DEFAULT;
     c->yaw_taper_start = YAW_TAPER_START_DEFAULT;
     c->pitch_d_src = PITCH_D_SRC_DEFAULT;
+    c->pitch_cf_tau = PITCH_CF_TAU_DEFAULT;
     c->kick_assist = KICK_ASSIST_DEFAULT;
     c->kick_max_deg = KICK_MAX_DEG_DEFAULT;
     c->kick_duty = KICK_DUTY_DEFAULT;
@@ -224,6 +225,7 @@ int robot_config_load(const char *path, robot_config_t *c)
             else if (KEY("ki")) c->pitch.ki = fv;
             else if (KEY("kd")) c->pitch.kd = fv;
             else if (KEY("d_src")) c->pitch_d_src = (int)fv;
+            else if (KEY("cf_tau")) c->pitch_cf_tau = fv;
         }
         else if (ieq(section, "pitch_duty"))
         {
@@ -389,6 +391,8 @@ int robot_config_save(const char *path, const robot_config_t *c)
     fprintf(f, "kd = %.4f\n", c->pitch.kd);
     fprintf(f, "# d_src: 0 = difference the DMP angle, 1 = gyro rate (cleaner above 10 Hz)\n");
     fprintf(f, "d_src = %d\n", c->pitch_d_src);
+    fprintf(f, "# cf_tau: s; gyro owns pitch faster than this, DMP corrects slower. 0 = DMP only\n");
+    fprintf(f, "cf_tau = %.2f\n", c->pitch_cf_tau);
     fprintf(f, "\n");
     fprintf(f, "[pitch_duty]\n");
     fprintf(f, "kp = %.4f\n", c->pitch_duty.kp);
@@ -540,6 +544,7 @@ void robot_config_get_current(robot_config_t *c)
     c->yaw_turn_ff = g_yaw_turn_ff;
     c->yaw_taper_start = g_yaw_taper_start;
     c->pitch_d_src = g_pitch_d_src;
+    c->pitch_cf_tau = g_pitch_cf_tau;
     c->kick_assist = g_kick_assist;
     c->kick_max_deg = g_kick_max_deg;
     c->kick_duty = g_kick_duty;
@@ -569,6 +574,7 @@ void robot_config_apply(const robot_config_t *c)
     g_yaw_turn_ff = c->yaw_turn_ff;
     g_yaw_taper_start = c->yaw_taper_start;
     g_pitch_d_src = c->pitch_d_src;
+    g_pitch_cf_tau = c->pitch_cf_tau;
     g_kick_assist = c->kick_assist;
     g_kick_max_deg = c->kick_max_deg;
     g_kick_duty = c->kick_duty;

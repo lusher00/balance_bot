@@ -78,3 +78,29 @@
 - **The vendored OLED copy had drifted** from oled-utils (no Robot Link support).
   Copy from `~/oled-utils` after every change there; `make install-oled` picks
   it up on the next deploy.
+
+- **No braking: the RoboClaw's minimum current was 0.** `encode_set_max_current`
+  (cmd 133/134) sends max and min current; min is the braking limit and was
+  sent as 0 on every start. Now min = -max. Verified 2.2-2.95 A braking,
+  1208 -> 252 qpps in 0.13 s. The power path was never the problem.
+
+- **The DMP reads acceleration as tilt**, so a bot speeding up reads as leaning
+  back and the loop asks for more speed. This caused the "takes off for no
+  reason" runs. See Configuration -> Pitch estimate.
+
+- **Jitter was the friction feed-forward stepping.** `friction_ff` was added in
+  full once `|cmd| > 0.002`, turning gyro-noise dither into ±0.05-0.09
+  bang-bang. It now ramps in over `|cmd|` 0..0.03 (`motor_hal_roboclaw.c`).
+
+- **Yaw rate came from the roll axis.** With `pitch_axis = 1` yaw is `gyro[1]`.
+
+- **Push-yield gives away the spot** whenever velDamp saturates, including a
+  Follow turn. Off (`yield_ms = 0`).
+
+- **Too little position authority looks like a take-off.** See Configuration ->
+  Position-loop authority.
+
+- **A pose released into a stale hold snaps back.** See Control -> Lean pose.
+
+- **Raising `max_amps` doesn't fix take-offs.** In every take-off log the loop
+  asked for < 0.3 duty and < 1.2 A; it never tried to brake.

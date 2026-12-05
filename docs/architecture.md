@@ -52,6 +52,8 @@
 
 | Tool | Description |
 |------|-------------|
+| `tools/bbset.py` | Live config over the WebSocket: position keys, trim, pitch/yaw PID, gyro_scale. No motion commands |
+| `tools/dashshots.py` | Headless dashboard screenshots (PNG per tab + PDF) |
 | `tools/analyze_tune.py` | Tune-quality report from a telemetry CSV; compares runs |
 | `tools/trim_from_log.py` | Balance trim from measured drift, not by eye |
 | `tools/check_link.sh` | Finds undefined symbols without linking |

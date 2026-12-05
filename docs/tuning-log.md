@@ -743,3 +743,23 @@ path: whether anything between the RoboClaw main terminals and the cells
 (diode, ideal-diode, BMS discharge FET, the Blue's DC-in path) blocks
 reverse current. If regen has nowhere to go the RoboClaw clamps it
 regardless of max_batt_v.
+
+
+## 2026-12-02 to 12-04 — braking, take-offs, jitter, authority
+
+- Trim moved with the Pi/lidar work: ~1.43 -> ~0.76 deg. If posIterm sits at a
+  rail, trim is off.
+- Braking fixed (RoboClaw min current). Confirmed ring 1796299374299 t=2706.
+- Take-offs (1796300366068, 1796393953423, 1796416588119): measured pitch ~2.2
+  while the loop asked for its brake cap. DMP reading acceleration as tilt.
+  Complementary filter + accel compensation; runaway cutoff (70, then 50).
+- Jitter (1796413373564): friction_ff step. Ramped.
+- Can't hold position while Follow turns (1796423187453): push-yield re-homed
+  195 -> 978 -> 1701 ticks. yield_ms 0.
+- Pinned at full duty 35 s after a crash (1796423357368): stall cutoff.
+- Slow creep after a turn (1796424483940): ~1.2 deg authority vs 1.5 deg
+  offset. lead_max 300, pos_i_max 1.5.
+- Lean-drive snap (1796428089928): stale hold took over with a 5 deg step when
+  the pose hit zero. Re-home under pose.
+- Turn-to-pitch coupling: none (pit_rate vs yaw_gyroRate corr ~0).
+- Kick direction correct; duty 0.35 too weak to lift from -18 deg (try 0.7-0.8).

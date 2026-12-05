@@ -41,6 +41,13 @@
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
 static float g_x = 0.0f, g_y = 0.0f;
 static uint64_t g_expires_ns = 0;
+/* The dashboard's drive pad uses the same path but its own slot. While a pad
+ * command is fresh it wins over the Pi: robot-link relays the follower's
+ * commands (often x=0,y=0) ~10 Hz whether or not anyone is following, and
+ * with one shared slot the two interleaved, so the bot saw drive flip between
+ * the pad and zero every few ticks (ring 1796433707029). */
+static float g_hx = 0.0f, g_hy = 0.0f;
+static uint64_t g_hud_expires_ns = 0;
 static volatile int g_gate = 0;
 static volatile pi_drive_state_t g_state = PI_DRIVE_DISARMED;
 
@@ -64,11 +71,33 @@ void pi_drive_set(float x, float y, int ttl_ms)
     pthread_mutex_unlock(&g_mutex);
 }
 
+void pi_drive_set_hud(float x, float y, int ttl_ms)
+{
+    if (ttl_ms < PI_DRIVE_TTL_MIN_MS)
+        ttl_ms = PI_DRIVE_TTL_MIN_MS;
+    if (ttl_ms > PI_DRIVE_TTL_MAX_MS)
+        ttl_ms = PI_DRIVE_TTL_MAX_MS;
+    pthread_mutex_lock(&g_mutex);
+    g_hx = clamp1(x);
+    g_hy = clamp1(y);
+    g_hud_expires_ns = rc_nanos_since_boot() + (uint64_t)ttl_ms * 1000000ULL;
+    pthread_mutex_unlock(&g_mutex);
+}
+
 int pi_drive_get(float *x, float *y)
 {
     int fresh;
     pthread_mutex_lock(&g_mutex);
-    fresh = rc_nanos_since_boot() < g_expires_ns;
+    const uint64_t now = rc_nanos_since_boot();
+    if (now < g_hud_expires_ns)
+    {
+        /* Dashboard pad held (or just released): it outranks the Pi. */
+        *x = g_hx;
+        *y = g_hy;
+        pthread_mutex_unlock(&g_mutex);
+        return 1;
+    }
+    fresh = now < g_expires_ns;
     *x = fresh ? g_x : 0.0f;
     *y = fresh ? g_y : 0.0f;
     pthread_mutex_unlock(&g_mutex);
