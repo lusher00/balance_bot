@@ -200,7 +200,9 @@ static int g_log_kick = 0;          /* stand-up kick drove the wheels this tick 
 static uint32_t g_log_tick_us = 0;  /* work time of the PREVIOUS loop tick */
 static float g_log_yaw_applied = 0.0f; /* yaw differential after the mixer cap */
 static float g_log_yaw_lim = 0.0f;     /* the cap in force this tick */
-static int g_log_pos_hold = 0;         /* position loop held at zero (post-OOB) */
+static int g_log_pos_hold = 0;
+static int g_log_turn_gate = 0;
+static float g_log_dmp_raw = 0.0f, g_log_acc_comp = 0.0f, g_log_gyro_bias = 0.0f; /* pitch estimator internals */         /* position loop held at zero (post-OOB) */
 static uint64_t pos_hold_until_us = 0; /* set on OOB clear; see POS_HOLD_AFTER_OOB_MS_DEFAULT */
 static uint64_t pos_hold_ramp_end_us = 0; /* hold is ramped back in over a second window */
 static float pos_hold_gain = 1.0f;      /* 0 during the hold, 0->1 over the ramp, then 1 */
@@ -283,6 +285,58 @@ kick_block_t g_kick_block = KICK_BLOCK_NONE;
  * is set and cleared around a single synchronous call in this thread, so no
  * other caller can ever be inside it. */
 volatile int g_kick_motion = 0;
+/* Set when a kick ends near upright. The re-engage window (6 deg AND
+ * < 30 deg/s) is never met by a body swinging up at 40-50 deg/s, so after a
+ * kick the wheels coasted until it had sailed past upright (the overshoot),
+ * or it fell back short. With this set, the balance loop takes over the moment
+ * the angle is inside oob_angle_deg, rate or not. Expires after 1 s. */
+static uint64_t g_kick_handoff_until_us = 0;
+float g_kick_lead_s = 0.10f; /* kick let-go lead, s; live via set_kick lead_ms */
+static float g_kick_base_amps = 0.0f; /* balancing current limit saved at kick start */
+/* Soft landing (2026-12-08). A kick that fails, or a Park, lets the body fall
+ * back onto the kickstand; with the motors cut it landed at 100-130 deg/s and
+ * broke the stand. Inside this window, while the motors are cut and the body
+ * is falling TOWARD the stand, the wheels get the balance loop's own D term
+ * only (duty = -land_kd * pitch rate, capped at land_max_duty): they chase
+ * under the falling body and brake the fall. No P, so nothing pushes it back
+ * up; at rest the rate is ~0 and so is the duty. */
+static uint64_t g_soft_land_until_us = 0;
+float g_land_kd = 0.020f;        /* duty per deg/s over the glide profile (was 0.010 = pitch kd) */
+float g_land_max_duty = 0.50f;   /* below the kick duty, on purpose */
+float g_land_rate_k = 3.0f;      /* glide: allowed deg/s per degree still to go */
+float g_land_min_rate = 5.0f;    /* glide floor, deg/s, at the stand */
+float g_land_brake = 0.010f;     /* after contact: duty per tick/tick of wheel speed */
+int g_land_brake_ms = 600;       /* how long to hold the wheels after contact */
+/* Which side the kickstand is on: the sign of the lean while resting still
+ * past oob_angle_deg (learned every time it sits on the stand; 0 = not yet). */
+int g_stand_sign = 0;
+float g_stand_deg = 0.0f;
+/* Park: {"type":"park"} lowers a balancing bot onto its stand. Tip toward the
+ * stand by park_tip_deg (pose ramp, position hold re-homed), then cut the
+ * balance loop and soft-land. Disarm is untouched: it still kills everything
+ * at once. 0 idle, 1 tipping, 2 lowering (cut held until it lands). */
+volatile int g_park_request = 0;
+int g_park_state = 0;
+float g_park_tip_deg = 4.0f;
+static uint64_t g_park_t0_us = 0;
+/* A kick runs the wheels near the runaway speed for a moment (51.8 for 8
+ * ticks, ring 1796751609048), and a runaway latch left over from earlier
+ * held the motors cut through three kicks in a row, so nothing caught them.
+ * Starting a kick clears the latch (it starts at rest on the stand), and the
+ * runaway counter ignores the kick and the 2 s after it. */
+static volatile int g_kick_clear_latch = 0;
+/* Post-kick brake (2026-12-09, rings 1796765587386/1796778709352). A kick
+ * handed off rising slowly (36-44 deg/s at 11.6 deg) has to be caught by the
+ * wheels: 70-88 ticks/tick, and then the position loop sat out its 500 ms
+ * post-OOB hold and braked with only vel_damp_max 2 deg -- 1.3-1.5 m (Ryan:
+ * 8 ft). Fast hand-offs (50+ deg/s) travelled 0.3-0.5 m. After a kick
+ * hand-off: hold only kick_hold_ms, and for 2 s allow kick_brake_damp deg of
+ * speed brake. Live via set_kick brake_damp / hold_ms; 0 / 500 = old. */
+float g_kick_brake_damp = 4.0f;
+int g_kick_hold_ms = 150;
+static uint64_t g_kick_brake_until_us = 0;
+static int g_kick_reengage = 0;
+static uint64_t g_kick_recent_until_us = 0;
 
 static int kick_direction(float eff_angle)
 {
@@ -319,15 +373,25 @@ static int kick_direction(float eff_angle)
      * polarity are already baked into pol_l/pol_r, so this needs no separate
      * calibration: if the robot balances, this sign is right.
      */
+    /* One press is enough (2026-12-08, Ryan): a press latches the request
+     * for kick_timeout_ms, and the kick runs until the robot is nearly up,
+     * then lets go by itself. Holding still works as before. */
+    static int prev_asking = 0;
+    static uint64_t latch_until_us = 0;
+    if (asking && !prev_asking)
+        latch_until_us = now_us + (uint64_t)g_kick_timeout_ms * 1000ULL;
+    prev_asking = asking;
+    const int latched = now_us < latch_until_us;
+
     const float lean = state.theta - state.theta_offset;
-    const int want = asking ? ((lean > 0.0f) ? -1 : 1) : 0;
+    const int want = (asking || latched) ? ((lean > 0.0f) ? -1 : 1) : 0;
 
     if (want == 0)
     {
         /* Released: re-arm the latch, forget the timer, and hand the claw's
          * current limit back to the balancing value if the kick raised it. */
         if (kick_started_us != 0 && g_kick_amps > 0.0f)
-            motor_hal_set_current_limit(g_motor_config.max_amps);
+            motor_hal_set_current_limit(g_kick_base_amps);
         centred_since_last = 1;
         kick_started_us = 0;
         g_kick_block = KICK_BLOCK_NONE;
@@ -355,6 +419,10 @@ static int kick_direction(float eff_angle)
         block = KICK_BLOCK_RECENTRE;
 
     g_kick_block = block;
+    if (block == KICK_BLOCK_UPRIGHT && kick_started_us != 0)
+        g_kick_handoff_until_us = now_us + 1000000ULL;
+    if (block != KICK_BLOCK_NONE && block != KICK_BLOCK_TOO_FAR)
+        latch_until_us = 0;   /* up (or cannot): the press is spent */
     if (block != KICK_BLOCK_NONE)
     {
         if (block != logged)
@@ -373,14 +441,23 @@ static int kick_direction(float eff_angle)
     if (kick_started_us == 0)
     {
         kick_started_us = now_us;
+        g_kick_clear_latch = 1;
+        g_kick_recent_until_us = now_us + (uint64_t)g_kick_timeout_ms * 1000ULL + 2000000ULL;
         /* Optional current boost, at the press rather than per tick: two
          * serial round trips, and only when asked for. The claw enforces the
          * limit in hardware, so this is the only way a kick gets more torque
          * than the balancing limit allows. Restored in the release path
          * above, and on the timeout below — every exit from a kick goes
          * through one of them. */
+        /* motor_hal_set_current_limit() records what it sets as
+         * g_motor_config.max_amps, so remember the balancing limit first:
+         * restoring "max_amps" after a boost restored the BOOST (ring
+         * 1796749889318: max_amps 5 -> 10 at the first kick and stayed). */
         if (g_kick_amps > 0.0f)
+        {
+            g_kick_base_amps = g_motor_config.max_amps;
             motor_hal_set_current_limit(g_kick_amps);
+        }
         LOG_WARN("kick: standing up, dir=%+d (lean %+.1f deg) eff=%.1f duty=%.2f%s",
                  want, lean, eff_angle, g_kick_duty,
                  g_kick_amps > 0.0f ? " (current boosted)" : "");
@@ -392,10 +469,44 @@ static int kick_direction(float eff_angle)
         centred_since_last = 0;
         kick_started_us = 0;
         if (g_kick_amps > 0.0f)
-            motor_hal_set_current_limit(g_motor_config.max_amps);
+            motor_hal_set_current_limit(g_kick_base_amps);
+        latch_until_us = 0;
+        g_soft_land_until_us = now_us + 2000000ULL;
         LOG_WARN("kick: timed out after %d ms, release and retry", g_kick_timeout_ms);
         return 0;
     }
+
+    /* Let go early so it does not overshoot (duty 0.8 / 10 A threw it past
+     * upright). If the body is swinging up and will reach the OOB angle
+     * within KICK_LEAD_S at its current rate, stop driving: it coasts the
+     * last few degrees and the balance loop catches it. */
+#define KICK_LEAD_S g_kick_lead_s /* 0.15 w/o hand-off fell short; 0.04 arrived at 90 deg/s and rang 1 s (ring 1796750348455) */
+    {
+        /* The first wheel jerk spikes the pitch rate +/-30 deg/s for a tick or
+         * two (ring 1796749480647), so use a 50 ms average and give the kick
+         * 150 ms before it may let go. */
+        static float rate_f = 0.0f;
+        const float rate_raw = -((lean > 0.0f) ? 1.0f : -1.0f) * state.theta_dot; /* deg/s toward upright */
+        if (now_us - kick_started_us < 20000ULL)
+            rate_f = 0.0f;
+        rate_f += (rate_raw - rate_f) * 0.2f;
+        const float rate_up = rate_f;
+        if (now_us - kick_started_us > 100000ULL &&
+            rate_up > 0.0f && eff_angle - rate_up * KICK_LEAD_S <= g_oob_angle_deg)
+        {
+            latch_until_us = 0;
+            kick_started_us = 0;
+            centred_since_last = 0;   /* a held button must be released before the next kick */
+            if (g_kick_amps > 0.0f)
+                motor_hal_set_current_limit(g_kick_base_amps);
+            g_kick_handoff_until_us = now_us + 1000000ULL;
+            g_soft_land_until_us = now_us + 2000000ULL;   /* if the catch fails */
+            g_kick_recent_until_us = now_us + 2000000ULL;
+            LOG_WARN("kick: let go at %.1f deg, %.0f deg/s toward upright", eff_angle, rate_up);
+            return 0;
+        }
+    }
+#undef KICK_LEAD_S
     return want;
 }
 
@@ -445,30 +556,99 @@ static void imu_interrupt(void)
          * corrects the gyro. Forward (+enc) acceleration reads as +pitch, so
          * it is subtracted. enc_velocity is (qppsL+qppsR)/10, i.e. 5x the
          * mean wheel qpps. */
+        /* v2 (2026-12-08, rings 1796756391806/1796750811852/1796750882105):
+         * enc_velocity is the claw's speed, refreshed every ~50 ms and zeroed
+         * outright on an OOB edge, so differencing it per tick put each 50 ms
+         * step into ONE tick: a -20.7 -> +12.3 step read as 42 m/s^2, the
+         * compensation jumped to 13 deg, the estimate to -15.7, and the
+         * 15-deg resync below locked that in. False OOB cut mid-catch, and
+         * the filter then sat ~12 deg off for a second -- the failed kicks.
+         * Now: divide each step by the time since the last one, ignore a step
+         * to exactly 0 (a reset, not motion), clamp to physical values. */
         static float acc = 0.0f, prev_v = 0.0f;
+        static int since_step = 1;
         {
             const float v = state.enc_velocity;
-            const float a_raw = (v - prev_v) / dt * 5.0f * (MM_PER_TICK / 1000.0f); /* m/s^2 */
-            prev_v = v;
-            acc += (a_raw - acc) * (dt / 0.2f);                     /* 0.2 s low-pass */
+            if (v != prev_v)
+            {
+                float a_raw = 0.0f;
+                if (!(v == 0.0f && fabsf(prev_v) > 3.0f))
+                    a_raw = (v - prev_v) / (dt * (float)since_step) * 5.0f * (MM_PER_TICK / 1000.0f); /* m/s^2 */
+                if (a_raw > 3.0f) a_raw = 3.0f;
+                if (a_raw < -3.0f) a_raw = -3.0f;
+                acc += (a_raw - acc) * (dt / 0.2f);                 /* 0.2 s low-pass */
+                prev_v = v;
+                since_step = 1;
+            }
+            else if (since_step < 100)
+                since_step++;
+            if (acc > 1.5f) acc = 1.5f;                             /* <= 8.7 deg */
+            if (acc < -1.5f) acc = -1.5f;
             if (!state.armed) acc = 0.0f;
         }
         const float dmp_pitch = t.pitch - atanf(acc / 9.81f) * RAD_TO_DEG;
+        g_log_dmp_raw = t.pitch;
+        g_log_acc_comp = atanf(acc / 9.81f) * RAD_TO_DEG;
+        /* Bias learning only counts still samples, and re-learns quickly
+         * (3 s) while disarmed. A boot-time 2 s mean taken while the bot was
+         * being handled learned -0.80 against a true -1.2 deg/s (ring
+         * 1796750418109); pitch then read ~0.5-0.9 deg low for the first
+         * minute after every restart -- "out of trim" -- until the 30 s
+         * tracker caught up. */
         if (n < 2 * SAMPLE_RATE_HZ)
         {
-            n++;
-            bias += (rate - bias) / (float)n;
+            if (fabsf(rate) < 5.0f)   /* still: true bias is ~-1.2 deg/s */
+            {
+                n++;
+                bias += (rate - bias) / (float)n;
+            }
+        }
+        else if (!state.armed && fabsf(rate) < 5.0f)
+            bias += (rate - bias) * (dt / 3.0f);
+        const float tau = g_pitch_cf_tau;
+        /* Turn gate (2026-12-07, ring 1796687314670): a 3 s in-place turn at
+         * ~40 deg/s walked the DMP pitch +3.5 deg while the integrated gyro
+         * stayed flat, and the DMP stayed wrong ~2.5 s after the turn ended.
+         * The filter followed it, the loop leaned to "correct" a lean that was
+         * not there, and it took off. While turning, and for 3 s after,
+         * run on the gyro alone (bias frozen); give up after 10 s of solid
+         * turning so a long spin cannot drift forever. */
+        static int turn_hold = 0, turn_ticks = 0;
+        if (fabsf(t.yaw_dot) > 10.0f)
+        {
+            turn_hold = 3 * SAMPLE_RATE_HZ;
+            turn_ticks++;
         }
         else
-            bias += (rate - bias) * (dt / 30.0f);
-        const float tau = g_pitch_cf_tau;
-        if (tau <= 0.0f || n < 2 * SAMPLE_RATE_HZ || fabsf(cf - dmp_pitch) > 15.0f)
+        {
+            if (turn_hold > 0) turn_hold--;
+            turn_ticks = 0;
+        }
+        /* DISABLED 2026-12-08: the raw yaw rate crosses 10 deg/s on ordinary
+         * balancing wobble, so the gate sat on 99% of the time (ring
+         * 1796696114582), pitch ran on the gyro alone, drifted ~9 deg and the
+         * bot wandered. Needs a filtered yaw rate before it comes back. */
+        const int gyro_only = 0 && turn_hold > 0 && turn_ticks < 10 * SAMPLE_RATE_HZ &&
+                              n >= 2 * SAMPLE_RATE_HZ && tau > 0.0f;
+        g_log_turn_gate = gyro_only;
+        /* Resync to the DMP on a real disagreement only: > 45 deg at once
+         * (flipped, wrapped), or > 15 deg against the RAW DMP for 0.2 s
+         * (fall, pick-up). A compensation glitch can no longer trigger it. */
+        static int part_ticks = 0;
+        part_ticks = (fabsf(cf - t.pitch) > 15.0f) ? part_ticks + 1 : 0;
+        if (gyro_only)
+            cf += (rate - bias) * dt;
+        else if (tau <= 0.0f || n < 2 * SAMPLE_RATE_HZ || fabsf(cf - t.pitch) > 45.0f ||
+                 part_ticks >= SAMPLE_RATE_HZ / 5)
             cf = dmp_pitch;
         else
         {
+            if (n >= 2 * SAMPLE_RATE_HZ && state.armed)
+                bias += (rate - bias) * (dt / 30.0f);
             const float a = tau / (tau + dt);
             cf = a * (cf + (rate - bias) * dt) + (1.0f - a) * dmp_pitch;
         }
+        g_log_gyro_bias = bias;
         if (tau > 0.0f)
             state.theta = cf;
     }
@@ -689,6 +869,8 @@ typedef struct
     float theta_dot;               /* pitch rate, deg/s */
     float yaw_applied, yaw_lim;    /* mixer: differential after the cap, and the cap */
     int32_t pos_hold;              /* position loop held at zero (post-OOB window) */
+    float dmp_raw, acc_comp, gyro_bias;
+    int32_t turn_gate; /* pitch estimator: DMP angle, accel term removed, learned gyro bias */
 } looplog_row_t;
 
 /* One row of the 100 Hz log, from this tick's telemetry. Shared by the
@@ -765,6 +947,10 @@ static void looplog_fill_row(looplog_row_t *r, uint64_t now)
     r->yaw_applied = g_log_yaw_applied;
     r->yaw_lim = g_log_yaw_lim;
     r->pos_hold = g_log_pos_hold;
+    r->dmp_raw = g_log_dmp_raw;
+    r->acc_comp = g_log_acc_comp;
+    r->gyro_bias = g_log_gyro_bias;
+    r->turn_gate = g_log_turn_gate;
 }
 
 
@@ -817,7 +1003,7 @@ static void looplog_write_config(FILE *f)
     fprintf(f, "# pitch_d_src=%d (0 = differenced angle, 1 = gyro)  hold_after_oob_ms=%d  pitch_cf_tau=%g\n",
             g_pitch_d_src, g_pos_config.hold_after_oob_ms, g_pitch_cf_tau);
     /* Which fixes this binary carries, so a ring says what build made it. */
-    fprintf(f, "# build: %s %s accel_comp=1 ff_ramp=1 runaway_vel=50 stall_cut=1 pose_rehome=1\n", __DATE__, __TIME__);
+    fprintf(f, "# build: %s %s accel_comp=1 ff_ramp=1 runaway_vel=50 stall_cut=1 pose_rehome=1 latch_autoclear=1 est_cols=1 turn_gate=0 target_fullstick=1 kick_oneshot=1 kick_lead=live kick_handoff=1 kick_amps_restore=1 bias_still=1 acc_comp_v2=1 soft_land=1 park=1 kick_latch_clear=1 land_v2=1 kick_brake=1\n", __DATE__, __TIME__);
     fprintf(f, "# push_yield: yield_ms=%d yield_damp_gain=%g yield_err_ticks=%d (pos_hold: 1=hold 2=ramp 3=yield)\n",
             g_pos_config.yield_ms, g_pos_config.yield_damp_gain, g_pos_config.yield_err_ticks);
     fprintf(f, "# theta_trim=%g oob_angle_deg=%g reengage_deg=%g reengage_rate=%g\n",
@@ -861,7 +1047,7 @@ static void looplog_write_columns(FILE *f)
                "sys_tickUs,sys_imuNew,"
                "st_armed,st_oob,st_kick,st_imuStale,"
                "in_drive,in_turn,in_piState,"
-               "pit_rate,yaw_applied,yaw_lim,pos_hold\n");
+               "pit_rate,yaw_applied,yaw_lim,pos_hold,pit_dmpRaw,pit_accComp,pit_gyroBias,pit_turnGate\n");
 
 }
 
@@ -909,7 +1095,8 @@ static int looplog_write_row(FILE *f, const looplog_row_t *r, double t)
                      "%u,%u,"
                      "%d,%d,%d,%d,"
                      "%.3f,%.3f,%d,"
-                     "%.1f,%.3f,%.3f,%d\n",
+                     "%.1f,%.3f,%.3f,%d,"
+                     "%.2f,%.2f,%.3f,%d\n",
                      r->enc_l, r->enc_r,
                      m->cmd_seq, m->cmd_kind, m->cmd_wire_l, m->cmd_wire_r, m->cmd_ret,
                      m->cmd_us, m->cmd_fails, m->gate_ok,
@@ -922,7 +1109,8 @@ static int looplog_write_row(FILE *f, const looplog_row_t *r, double t)
                      r->tick_us, imu_new,
                      r->armed, r->oob, r->kick, r->imu_stale,
                      r->in_drive, r->in_turn, r->pi_state,
-                     r->theta_dot, r->yaw_applied, r->yaw_lim, r->pos_hold);
+                     r->theta_dot, r->yaw_applied, r->yaw_lim, r->pos_hold,
+                     r->dmp_raw, r->acc_comp, r->gyro_bias, r->turn_gate);
     if (n2 < 0)
         return n2;
     return n1 + n2;
@@ -1752,8 +1940,78 @@ void robot_run(void)
          * re-engage window (angle AND rate) -- see REENGAGE_DEG_DEFAULT. The
          * ISR reads g_oob_cut so it cannot hand the motor write a duty
          * during the wait. */
+        const uint64_t hand_now = rc_nanos_since_boot() / 1000ULL;
+        {
+            /* Learn the stand side: resting still past oob, inside the kick
+             * window (what "on the stand" looks like: 16-18 deg in the rings). */
+            static int rest_ticks = 0;
+            const float lean_s = state.theta - state.theta_offset;
+            const int resting = eff_angle > g_oob_angle_deg && eff_angle < g_kick_max_deg + 5.0f &&
+                                fabsf(state.theta_dot) < 3.0f;
+            rest_ticks = resting ? rest_ticks + 1 : 0;
+            if (rest_ticks == SAMPLE_RATE_HZ / 2)
+            {
+                const int sgn = (lean_s > 0.0f) ? 1 : -1;
+                if (sgn != g_stand_sign)
+                    LOG_INFO("stand: resting on the %s side at %.1f deg", sgn > 0 ? "+" : "-", eff_angle);
+                g_stand_sign = sgn;
+                g_stand_deg = eff_angle;
+            }
+
+            if (g_park_request)
+            {
+                g_park_request = 0;
+                if (!state.armed)
+                    LOG_WARN("park: not armed -- nothing to lower");
+                else if (g_oob_cut || g_park_state != 0)
+                    LOG_WARN("park: already down (or parking)");
+                else if (g_stand_sign == 0)
+                    LOG_WARN("park: stand side not learned yet (rest it on the stand once while running)");
+                else
+                {
+                    g_park_state = 1;
+                    g_park_t0_us = hand_now;
+                    LOG_WARN("park: tipping %.1f deg toward the stand (%s side)",
+                             g_park_tip_deg, g_stand_sign > 0 ? "+" : "-");
+                }
+            }
+            if (!state.armed)
+                g_park_state = 0;
+            if (g_park_state == 1)
+            {
+                state.pose_lean = (float)g_stand_sign * g_park_tip_deg;
+                const float toward = lean_s * (float)g_stand_sign;
+                if (toward >= g_park_tip_deg - 0.5f || hand_now - g_park_t0_us > 1500000ULL)
+                {
+                    g_park_state = 2;
+                    g_park_t0_us = hand_now;
+                    state.pose_lean = 0.0f;
+                    g_soft_land_until_us = hand_now + 3000000ULL;
+                    LOG_WARN("park: lowering from %.1f deg", toward);
+                }
+            }
+            else if (g_park_state == 2)
+            {
+                /* Held cut until it is on the stand (or 3 s, e.g. held by
+                 * hand), so the re-engage window cannot catch it on the way down. */
+                if ((eff_angle > g_oob_angle_deg && fabsf(state.theta_dot) < 5.0f) ||
+                    hand_now - g_park_t0_us > 3000000ULL)
+                {
+                    g_park_state = 0;
+                    LOG_WARN("park: parked at %.1f deg", eff_angle);
+                }
+            }
+        }
         if (eff_angle > g_oob_angle_deg)
             g_oob_cut = 1;
+        else if (g_oob_cut && hand_now < g_kick_handoff_until_us)
+        {
+            g_oob_cut = 0;                 /* kick hand-off: catch it now */
+            g_kick_handoff_until_us = 0;
+            g_kick_reengage = 1;
+            g_kick_brake_until_us = hand_now + 2000000ULL;
+            LOG_WARN("kick: hand-off to balance at %.1f deg, %.0f deg/s", eff_angle, state.theta_dot);
+        }
         else if (g_oob_cut && g_reengage_deg > 0.0f &&
                  (eff_angle > g_reengage_deg ||
                   (g_reengage_rate > 0.0f && fabsf(state.theta_dot) > g_reengage_rate)))
@@ -1779,9 +2037,19 @@ void robot_run(void)
                 runaway_latched = 0;
                 fast_ticks = 0;
             }
-            else if (!runaway_latched)
+            if (g_kick_clear_latch)
             {
-                fast_ticks = (fabsf(state.enc_velocity) > RUNAWAY_VEL) ? fast_ticks + 1 : 0;
+                g_kick_clear_latch = 0;
+                if (runaway_latched)
+                    LOG_WARN("RUNAWAY/STALL latch cleared by a kick from the stand");
+                runaway_latched = 0;
+                fast_ticks = 0;
+            }
+            if (state.armed && !runaway_latched)
+            {
+                /* A kick and its catch run near 50 on purpose: 80 for those 2 s. */
+                const float lim = (hand_now < g_kick_recent_until_us) ? 80.0f : RUNAWAY_VEL;
+                fast_ticks = (fabsf(state.enc_velocity) > lim) ? fast_ticks + 1 : 0;
                 if (fast_ticks >= RUNAWAY_TICKS)
                 {
                     runaway_latched = 1;
@@ -1808,8 +2076,30 @@ void robot_run(void)
                              "disarm and re-arm to resume", last_left_duty, last_right_duty);
                 }
             }
+            /* Rescued: held upright and still for 1 s clears the latch, so
+             * a hand-caught bot balances again without disable/enable. The
+             * latch still blocks re-engaging while it is rolling or tipped. */
+            static int calm_ticks = 0;
+            if (runaway_latched)
+            {
+                const int calm = fabsf(state.theta - state.theta_offset) < g_reengage_deg &&
+                                 fabsf(state.enc_velocity) < 1.0f;
+                calm_ticks = calm ? calm_ticks + 1 : 0;
+                if (calm_ticks >= SAMPLE_RATE_HZ)
+                {
+                    runaway_latched = 0;
+                    fast_ticks = 0;
+                    stall_ticks = 0;
+                    calm_ticks = 0;
+                    LOG_WARN("RUNAWAY/STALL latch cleared: upright and still for 1 s");
+                }
+            }
+            else
+                calm_ticks = 0;
             if (runaway_latched)
                 g_oob_cut = 1;
+            if (g_park_state == 2)
+                g_oob_cut = 1;   /* lowering: the balance loop stays out */
 #undef RUNAWAY_VEL
 #undef RUNAWAY_TICKS
         }
@@ -1870,7 +2160,64 @@ void robot_run(void)
                  * zero, which is an active loop that winds up against stiction and
                  * pushes. The safety cutoff has to remove power, not regulate to
                  * zero. One write per tick now instead of two. */
-                motor_hal_coast();
+                /* Soft landing (see g_soft_land_until_us): D-only braking
+                 * while the body falls toward the stand after a kick or a
+                 * Park. Same sign as the pitch loop's D term (duty = -kd *
+                 * rate, rings 1796756391806), which is the kick's sign at
+                 * the stand: wheels go under the falling body. */
+                /* v2 (Ryan 2026-12-08: "still has a little drive left in it
+                 * when it hits", springy stand bounces). Approach: brake only
+                 * the rate ABOVE a glide profile that shrinks to land_min_rate
+                 * at the stand (want = land_rate_k * degrees to go), so it
+                 * arrives slow and nothing is pushing at contact. Contact
+                 * (within 1 deg of the learned stand angle): brake the WHEELS
+                 * to a stop for land_brake_ms -- duty against wheel speed,
+                 * which also presses the body onto the stand instead of
+                 * letting it rebound. Kick duty sign: duty and enc_velocity
+                 * share a sign (ring 1796756391806), so -k*vel opposes it. */
+                float land = 0.0f;
+                static uint64_t land_win = 0, land_brake_until = 0;
+                if (g_soft_land_until_us != land_win)
+                {
+                    land_win = g_soft_land_until_us;
+                    land_brake_until = 0;
+                }
+                if (state.armed && g_stand_sign != 0 && hand_now < g_soft_land_until_us &&
+                    eff_angle <= g_kick_max_deg && fabsf(state.enc_velocity) < 60.0f)
+                {
+                    const float to_stand = (state.theta - state.theta_offset) * (float)g_stand_sign;
+                    const float rate_t = state.theta_dot * (float)g_stand_sign;
+                    if (land_brake_until == 0 && g_stand_deg > g_oob_angle_deg &&
+                        to_stand >= g_stand_deg - 1.0f)
+                    {
+                        land_brake_until = hand_now + (uint64_t)g_land_brake_ms * 1000ULL;
+                        LOG_INFO("land: contact at %.1f deg, %.0f deg/s, wheels %.1f",
+                                 to_stand, rate_t, state.enc_velocity);
+                    }
+                    if (land_brake_until != 0)
+                    {
+                        if (hand_now < land_brake_until && fabsf(state.enc_velocity) > 1.0f)
+                            land = -g_land_brake * state.enc_velocity;
+                    }
+                    else
+                    {
+                        float want = g_land_rate_k * (g_stand_deg - to_stand);
+                        if (want < g_land_min_rate) want = g_land_min_rate;
+                        if (rate_t > want)
+                            land = -g_land_kd * (rate_t - want) * (float)g_stand_sign;
+                    }
+                    if (land > g_land_max_duty) land = g_land_max_duty;
+                    if (land < -g_land_max_duty) land = -g_land_max_duty;
+                }
+                int land_wrote = -1;
+                if (land != 0.0f)
+                {
+                    g_kick_motion = 1;
+                    land_wrote = motor_hal_kick(land);
+                    g_kick_motion = 0;
+                }
+                if (land_wrote != 0)
+                    motor_hal_coast();
             /* Report what was actually written. last_*_duty is what telemetry
              * publishes, and it is otherwise only assigned on the normal motor
              * write and the disarm path -- so across an OOB excursion the
@@ -1879,8 +2226,10 @@ void robot_run(void)
              * read 0.534 duty RMS during the cut and 0.277 while actually
              * driving, which inverts the truth and makes any log containing an
              * excursion unanalysable. */
-            last_left_duty = 0.0f;
-            last_right_duty = 0.0f;
+            last_left_duty = (land_wrote == 0) ? land : 0.0f;
+            last_right_duty = last_left_duty;
+            if (land_wrote == 0)
+                g_log_kick = 2;   /* st_kick 2 = soft landing */
             if (!was_oob)
             {
                 was_oob = 1;
@@ -1968,9 +2317,13 @@ void robot_run(void)
             pos_yield_active = 0;
             pos_yield_sat_ticks = 0;
             pos_yield_calm_ticks = 0;
-            if (g_pos_config.hold_after_oob_ms > 0)
-                pos_hold_until_us = rc_nanos_since_boot() / 1000ULL
-                                    + (uint64_t)g_pos_config.hold_after_oob_ms * 1000ULL;
+            {
+                const int hold_ms = g_kick_reengage ? g_kick_hold_ms : g_pos_config.hold_after_oob_ms;
+                g_kick_reengage = 0;
+                if (hold_ms > 0)
+                    pos_hold_until_us = rc_nanos_since_boot() / 1000ULL
+                                        + (uint64_t)hold_ms * 1000ULL;
+            }
 
             // NOW give the motors back.
             if (state.armed)
@@ -2256,7 +2609,10 @@ void robot_run(void)
                         /* Cap AFTER filtering: the filter shapes which
                          * frequencies the term acts on, this bounds how far it
                          * can throw theta_ref on any single tick. */
-                        const float vdmax = g_pos_config.vel_damp_max;
+                        float vdmax = g_pos_config.vel_damp_max;
+                        if (vdmax > 0.0f && rc_nanos_since_boot() / 1000ULL < g_kick_brake_until_us &&
+                            g_kick_brake_damp > vdmax)
+                            vdmax = g_kick_brake_damp;   /* post-kick brake, see g_kick_brake_damp */
                         if (vdmax > 0.0f)
                         {
                             if (vel_damp > vdmax)

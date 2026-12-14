@@ -658,6 +658,17 @@ static int parse_json_command(const char *json_cmd)
             if (f > 5000.0f) f = 5000.0f;
             g_kick_timeout_ms = (int)f;
         }
+        if ((q = strstr(json_cmd, "\"brake_damp\":")) && sscanf(q + 13, "%f", &f) == 1 && f >= 0.0f && f <= 6.0f)
+            g_kick_brake_damp = f;
+        if ((q = strstr(json_cmd, "\"hold_ms\":")) && sscanf(q + 10, "%f", &f) == 1 && f >= 0.0f && f <= 1000.0f)
+            g_kick_hold_ms = (int)f;
+        if ((q = strstr(json_cmd, "\"lead_ms\":")) && sscanf(q + 10, "%f", &f) == 1)
+        {
+            extern float g_kick_lead_s;
+            if (f < 0.0f) f = 0.0f;
+            if (f > 500.0f) f = 500.0f;
+            g_kick_lead_s = f / 1000.0f;
+        }
         if ((q = strstr(json_cmd, "\"amps\":")) && sscanf(q + 7, "%f", &f) == 1)
         {
             if (f < 0.0f) f = 0.0f;
@@ -692,6 +703,40 @@ static int parse_json_command(const char *json_cmd)
     //
     // Deliberately NOT persisted: a held button is not a setting, and a kick
     // surviving a restart would be dangerous.
+    /* {"type":"park"} -- lower a balancing bot gently onto its kickstand and
+     * stay armed (see g_park_state in robot.c). Disarm is NOT this: disarm
+     * still kills the balance loop at once. */
+    if (strstr(json_cmd, "\"type\":\"park\""))
+    {
+        g_park_request = 1;
+        return 0;
+    }
+
+    /* {"type":"set_park","land_kd":0.01,"land_max":0.5,"tip_deg":4} -- live,
+     * not persisted. land_max is capped at 0.8 (no more than a kick). */
+    if (strstr(json_cmd, "\"type\":\"set_park\""))
+    {
+        const char *q;
+        float f;
+        if ((q = strstr(json_cmd, "\"land_kd\":")) && sscanf(q + 10, "%f", &f) == 1 && f >= 0.0f && f <= 0.05f)
+            g_land_kd = f;
+        if ((q = strstr(json_cmd, "\"land_max\":")) && sscanf(q + 11, "%f", &f) == 1 && f >= 0.0f && f <= 0.8f)
+            g_land_max_duty = f;
+        if ((q = strstr(json_cmd, "\"tip_deg\":")) && sscanf(q + 10, "%f", &f) == 1 && f >= 1.0f && f <= 10.0f)
+            g_park_tip_deg = f;
+        if ((q = strstr(json_cmd, "\"rate_k\":")) && sscanf(q + 9, "%f", &f) == 1 && f >= 0.5f && f <= 20.0f)
+            g_land_rate_k = f;
+        if ((q = strstr(json_cmd, "\"min_rate\":")) && sscanf(q + 11, "%f", &f) == 1 && f >= 0.0f && f <= 40.0f)
+            g_land_min_rate = f;
+        if ((q = strstr(json_cmd, "\"brake\":")) && sscanf(q + 8, "%f", &f) == 1 && f >= 0.0f && f <= 0.05f)
+            g_land_brake = f;
+        if ((q = strstr(json_cmd, "\"brake_ms\":")) && sscanf(q + 11, "%f", &f) == 1 && f >= 0.0f && f <= 3000.0f)
+            g_land_brake_ms = (int)f;
+        LOG_WARN("park config: land_kd=%.3f land_max=%.2f tip_deg=%.1f rate_k=%.1f min_rate=%.0f brake=%.3f brake_ms=%d",
+                 g_land_kd, g_land_max_duty, g_park_tip_deg, g_land_rate_k, g_land_min_rate, g_land_brake, g_land_brake_ms);
+        return 0;
+    }
+
     if (strstr(json_cmd, "\"type\":\"kick\""))
     {
         float v = 0.0f;
@@ -1822,6 +1867,13 @@ static void build_config_json(char *buffer, size_t size)
                     "\"timeout_ms\":%d,\"amps\":%.2f},",
                     g_kick_assist ? "true" : "false",
                     g_kick_duty, g_kick_max_deg, g_kick_timeout_ms, g_kick_amps);
+    pos = json_append(buffer, pos, size,
+                    "\"park\":{\"state\":%d,\"stand_sign\":%d,\"stand_deg\":%.1f,"
+                    "\"land_kd\":%.3f,\"land_max\":%.2f,\"tip_deg\":%.1f,"
+                    "\"rate_k\":%.1f,\"min_rate\":%.0f,\"brake\":%.3f,\"brake_ms\":%d},",
+                    g_park_state, g_stand_sign, g_stand_deg,
+                    g_land_kd, g_land_max_duty, g_park_tip_deg,
+                    g_land_rate_k, g_land_min_rate, g_land_brake, g_land_brake_ms);
 
     /* What the CONTROLLER reports, as opposed to what we told it.  Separate
      * key on purpose -- conflating the two is how you end up trusting

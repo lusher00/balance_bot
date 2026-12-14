@@ -294,8 +294,13 @@ static void sbus_decode_channels(void) {
                  di + 1, drive_raw);
     }
 
+    /* drive_scale is a LEAN scale (x MAX_THETA_REF). In Target mode the stick
+     * is a fraction of drive_rate, which already sets the speed; scaling it
+     * again left full stick at 0.05 x 300 = 15 ticks/s, ~2 cm/s, so the bot
+     * turned but would not visibly drive (ring 1796747051015). */
+    const float dscale = (g_pos_config.drive_mode == DRIVE_MODE_TARGET) ? 1.0f : sc->drive_scale;
     sbus.drive = sbus.drive_centered
-                     ? apply_deadband(drive_raw, db) * sc->drive_scale
+                     ? apply_deadband(drive_raw, db) * dscale
                      : 0.0f;
 
     // ── CH5  SA  3-pos  →  Arm / Disarm ──────────────────────────────────

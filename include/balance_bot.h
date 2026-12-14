@@ -148,14 +148,14 @@
  *   - the instant the angle comes back inside oob the kick stops and the
  *     balance loop owns the wheels again
  * Set kick_assist = 0 to disable the whole path. */
-#define KICK_ASSIST_DEFAULT 1
+#define KICK_ASSIST_DEFAULT 0 /* OFF by default since 2026-12-08: a failed duty-1.0 kick wrecked the bot. Re-enable explicitly. */
 #define KICK_MAX_DEG_DEFAULT 25.0f
 /* Raw PWM, not a velocity-mode number: motor_hal_kick() bypasses the drive
  * mode. 0.35 was inherited from when this went through set_both, where in
  * velocity mode it meant 175 QPPS — a crawl, with the torque left to a PID
  * tuned for balancing. Standing a robot up wants most of the voltage there
  * is. The claw's own current limit is what keeps it honest. */
-#define KICK_DUTY_DEFAULT 0.80f
+#define KICK_DUTY_DEFAULT 0.0f /* was 0.80; kick disabled by default 2026-12-08 */
 
 /* Current limit, amps per motor, applied for the duration of a kick and
  * restored on release. 0 = leave the claw's configured limit alone, which is
@@ -762,6 +762,16 @@ extern kick_block_t g_kick_block;
  * motion gate reads it to allow that one motion outside the balance window. */
 extern volatile int g_kick_motion;
 extern float g_kick_amps;
+/* Park and soft landing (robot.c, 2026-12-08). Live via set_park; not persisted. */
+extern volatile int g_park_request;  /* {"type":"park"} */
+extern int g_park_state;             /* 0 idle, 1 tipping, 2 lowering */
+extern int g_stand_sign;             /* learned stand side, 0 = unknown */
+extern float g_stand_deg;
+extern float g_land_kd, g_land_max_duty, g_park_tip_deg;
+extern float g_land_rate_k, g_land_min_rate, g_land_brake;
+extern int g_land_brake_ms;
+extern float g_kick_brake_damp;
+extern int g_kick_hold_ms;
 
 static inline const char *kick_block_text(kick_block_t b)
 {

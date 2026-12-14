@@ -90,7 +90,7 @@ clicked.
 
 | Tab | Contents |
 |-----|----------|
-| Control | ARM/DISARM, E-STOP, CLR ESTOP, **KICK UP** (hold to stand it up; the bot picks the direction from the lean, and says beside the button when it refuses), Zero IMU, Zero Encoders, **Pi Drive** gate (with who-is-driving), motor mode picker, encoder readout, MJPEG video with cat overlay |
+| Control | ARM/DISARM, E-STOP, CLR ESTOP, **KICK** (one press stands it up; the bot picks the direction from the lean, and says beside the button when it refuses), **PARK** (lowers it gently onto the stand and stays armed; yellow marks whichever of KICK or PARK applies), Zero IMU, Zero Encoders, **Pi Drive** gate (with who-is-driving), motor mode picker, encoder readout, MJPEG video with cat overlay |
 | PID | Pitch / Position / Yaw picker. Kp/Ki/Kd for pitch and yaw; position shows its zone config instead, since it has no gains. Balance trim lives on the pitch card |
 | Graph | Live scrolling plots, dual-axis combined view, series toggle, CSV record/download |
 | Claw | **RoboClaw** card: one READ pulls main/logic volts, temp, decoded error and warning flags, battery and current limits (orange where the claw disagrees with what the bot pushes), M1/M2 PID and QPPS, encoder modes, config register (decoded), S3–S5 pin functions. Motor current is two bars, full scale = the claw's own current limit, with a peak tick; click to clear the peaks. **Settings**: drive mode, QPPS, accel, current limit, battery min/max, serial baud, motor and encoder reverse (stacked per side), velocity PID, a one-line "bot in sync / differs", and the card's actions — pull bot values, save robot.conf, download robot.conf to the browser's machine. Restarting services is on the perf HUD, not here |
@@ -121,11 +121,16 @@ recorders) is also always visible.
 
 ### ARM button states
 
-| Color | Meaning |
-|-------|---------|
-| 🟢 Green | Disarmed — ready to arm |
-| 🟡 Yellow | Armed but out of bounds (>15°) — motors cut, still armed |
-| 🔴 Red | Armed and balancing |
+**Press to arm, press again to disarm.** Arming fires on the click, which
+the browser drops if your finger turns the touch into a scroll of the action
+bar, so swiping the bar on a phone won't arm the bot. Disarm fires on the
+press itself.
+
+| Look | Label | Meaning |
+|------|-------|---------|
+| 🟢 Green outline | ▶ ARM | Disarmed |
+| 🔴 Red | ■ DISARM | Armed and balancing |
+| 🟡 Yellow | ■ DISARM `OOB` | Armed but out of bounds (>oob_angle_deg) — motors held at zero, still armed |
 
 ### E-stop recovery
 
@@ -133,4 +138,4 @@ After a fall the RoboClaw latches its e-stop internally. To recover without rest
 
 1. Press **CLR ESTOP** in the dashboard (sends `reset_estop` command)
 2. Wait ~2 seconds while the BBB runs the WriteNVM reset sequence
-3. Press **ARM** once the button goes green
+3. Press **ARM**

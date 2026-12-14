@@ -50,3 +50,4 @@ logs/
 *.bak.*
 *.orig
 *.rej
+tune logs/*.mov

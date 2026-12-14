@@ -149,30 +149,41 @@
     .ab-btn.kick:hover { border-color: var(--yellow); }
     .ab-btn.kick:active { background: var(--yellow); color: #04121c; }
 
-    /* Arm carries the run state, so it is the one wide element and the only
-     * coloured fill -- everything else on the bar is an outline. */
+    /* Arm carries the run state, so it is the only coloured element on the
+     * bar. One press arms, one press disarms (Ryan, 2026-12-08: no hold).
+     * Mono, like the rest of the bar: the old Syne 800 label was ~50% wider
+     * and "BALANCING · DISARM" overflowed the button on every width. Labels
+     * are short enough that the button never needs to shrink. */
     #ab-arm {
-      flex: 1 1 auto;
-      min-width: 120px;
-      max-width: 240px;
+      position: relative;
+      flex: none;
+      min-width: 128px;
       height: 28px;
-      border: none;
+      padding: 0 12px;
+      border: 1px solid transparent;
       border-radius: var(--r);
-      font-family: var(--sans);
-      font-weight: 800;
-      font-size: 12px;
-      letter-spacing: 0.08em;
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 11px;
+      letter-spacing: 0.06em;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 7px;
+      gap: 6px;
       transition: background .2s, box-shadow .2s;
       white-space: nowrap;
       overflow: hidden;
-      text-overflow: ellipsis;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
-    #ab-arm svg { flex: none; }
+    #ab-arm svg { flex: none; position: relative; }
+    #ab-arm .ab-arm-lbl { position: relative; display: flex; align-items: center; gap: 6px; }
+    #ab-arm .ab-arm-oob {
+      font-size: 9px; background: #000; color: var(--yellow);
+      border-radius: 3px; padding: 1px 4px; letter-spacing: .04em;
+    }
 
     .ab-sep {
       flex: none;
@@ -757,10 +768,12 @@
       box-shadow: 0 0 10px rgba(255, 202, 40, .35);
     }
 
+    /* Disarmed is an outline, not a fill, so the only solid colour on the
+     * bar means the motors are live. */
     #ab-arm.disarmed {
-      background: var(--green);
-      color: #000;
-      box-shadow: 0 0 14px rgba(0, 230, 118, .25);
+      background: var(--bg3);
+      color: var(--green);
+      border-color: var(--green);
     }
 
     #ab-arm:active { filter: brightness(.92); }
@@ -1655,7 +1668,7 @@
 
   <!-- ── Action bar (always visible, every tab) ─────────────────────────────── -->
   <div id="actionbar">
-    <button id="ab-arm" class="disarmed" onclick="toggleArm()">ARM</button>
+    <button id="ab-arm" class="disarmed" title="Press to arm. Press again to disarm."><span class="ab-arm-lbl"><svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M8 5v14l11-7z"/></svg> ARM</span></button>
     <button class="ab-btn" onclick="sendCmd({type:'zero_imu'})" title="Zero the IMU pitch offset and the encoders, and save">ZERO IMU</button>
     <button class="ab-btn" onclick="sendCmd({type:'zero_encoders'})" title="Reset encoder position and the heading target">ENC 0</button>
     <!-- Hold to stand the robot up. One button, not two: the direction is
@@ -1664,10 +1677,14 @@
          between oob_angle_deg and kick_max_deg; the firmware enforces every
          other condition. Level, repeated while held, so letting go (or losing
          the socket) stops it. -->
-    <button class="ab-btn kick" id="ab-kick"
-      title="Hold to stand the robot up. The bot picks the direction from the lean.">KICK UP</button>
+    <button class="ab-btn" id="ab-kick"
+      title="Hold to stand the robot up. The bot picks the direction from the lean.">KICK</button>
     <!-- Why a held kick is doing nothing. The firmware decides; this only
          repeats what it says, so the button can never claim to be allowed. -->
+    <!-- Park: lower a balancing bot gently onto its kickstand and stay armed.
+         Not disarm -- disarm still kills the balance loop at once. -->
+    <button class="ab-btn" id="ab-park" onclick="sendCmd({type:'park'})"
+      title="Lower gently onto the kickstand and stay armed (kick or stand it up by hand to balance again)">PARK</button>
     <span id="kick-why" style="font-size:10px;color:var(--yellow);align-self:center"></span>
     <button class="ab-btn" style="color:var(--red);border-color:var(--red)"
       onclick="sendCmd({type:'e_stop'})" title="Assert the hardware e-stop">E-STOP</button>
@@ -4008,7 +4025,7 @@
      * meant editing a file over ssh with the robot lying on its side — and the
      * one number that matters most, duty, changed meaning when the kick moved
      * to raw PWM. All of them are typed, saved by the bot, and seeded from it. */
-    const kickCfg = { assist: true, duty: 0.8, max_deg: 25, timeout_ms: 1200, amps: 0 };
+    const kickCfg = { assist: true, duty: 0.8, max_deg: 25, timeout_ms: 1200, amps: 0, lead_ms: 100 };
 
     function buildKickCard() {
       const el = document.getElementById('kick-ctl');
@@ -4036,14 +4053,15 @@
         row('duty', 'Duty', 0.05, 0, 1, 'fraction of full voltage') +
         row('max_deg', 'Max angle', 1, 0, 60, 'past this it is lying down; a kick only throws it') +
         row('timeout_ms', 'Timeout', 100, 100, 5000, 'ms before it insists on a release') +
-        row('amps', 'Kick amps', 0.5, 0, 30, "0 = keep the claw's own limit while kicking");
+        row('amps', 'Kick amps', 0.5, 0, 30, "0 = keep the claw's own limit while kicking") +
+        row('lead_ms', 'Let-go lead', 10, 0, 500, 'ms ahead of the balance zone it stops pushing; more = gentler arrival (not saved: resets to 100 on restart)');
       syncKickUI();
     }
 
     function syncKickUI() {
       const a = document.getElementById('chk-kick-assist');
       if (a) a.checked = !!kickCfg.assist;
-      for (const k of ['duty', 'max_deg', 'timeout_ms', 'amps']) {
+      for (const k of ['duty', 'max_deg', 'timeout_ms', 'amps', 'lead_ms']) {
         const el = document.getElementById('in-kick-' + k);
         if (el) { el.value = kickCfg[k]; el.classList.remove('dirty'); }
       }
@@ -4555,17 +4573,33 @@
       // at 0 until it's back in range). Reads the live, configurable
       // threshold (Settings > Startup & Safety) rather than a hardcoded
       // value, so this cannot show a color the firmware itself disagrees with.
+      // Only the label span is rewritten, and only when it changes, so the
+      // 20 Hz repaint doesn't churn the DOM under a press.
       const ab = document.getElementById('ab-arm');
       const inBounds = Math.abs(state.imu.theta) < (state.oobAngleDeg ?? 15.0);
+      const play = '<svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M8 5v14l11-7z"/></svg>';
+      const stop = '<svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+      let abCls, abLbl;
       if (!state.armed) {
-        ab.className = 'disarmed';
-        ab.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M8 5v14l11-7z"/></svg> ARM · waiting`;
+        abCls = 'disarmed';
+        abLbl = `${play} ARM`;
       } else if (inBounds) {
-        ab.className = 'armed';
-        ab.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> BALANCING · DISARM`;
+        abCls = 'armed';
+        abLbl = `${stop} DISARM`;
       } else {
-        ab.className = 'armed-oob';
-        ab.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> OOB · DISARM`;
+        abCls = 'armed-oob';
+        abLbl = `${stop} DISARM <span class="ab-arm-oob">OOB</span>`;
+      }
+      if (ab.className !== abCls) ab.className = abCls;
+      const abL = ab.querySelector('.ab-arm-lbl');
+      if (abL.dataset.lbl !== abLbl) { abL.innerHTML = abLbl; abL.dataset.lbl = abLbl; }
+      /* Yellow on whichever of KICK / PARK applies now (Ryan, 2026-12-08):
+       * KICK when armed on the stand, PARK when armed and balancing. */
+      {
+        const kb = document.getElementById('ab-kick'), pb = document.getElementById('ab-park');
+        const wantKick = state.armed && !inBounds, wantPark = state.armed && inBounds;
+        if (kb && kb.classList.contains('kick') !== wantKick) kb.classList.toggle('kick', wantKick);
+        if (pb && pb.classList.contains('kick') !== wantPark) pb.classList.toggle('kick', wantPark);
       }
 
       // Pi drive gate and who is driving
@@ -5012,13 +5046,32 @@
     // ════════════════════════════════════════════════════════════════════════════
     // Control actions
     // ════════════════════════════════════════════════════════════════════════════
-    function toggleArm() {
-      const next = !state.armed;
+    function setArmed(next) {
       state.armed = next;
       markPending('armed', next);
       updateUI();
       sendCmd({ type: 'arm', value: next });
     }
+
+    /* One press arms, one press disarms. Arming goes on click, which the
+     * browser drops when a touch turns into a scroll of the action bar, so
+     * swiping the bar on a phone can't arm the bot. Disarming goes on the
+     * press itself (pointerdown), so a disarm can't be lost to a finger
+     * sliding off; the click that follows it is then swallowed so it doesn't
+     * re-arm. Enter/Space arrive as a click with no pointerdown and toggle. */
+    (() => {
+      const ab = document.getElementById('ab-arm');
+      let swallowClick = false;
+      ab.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        swallowClick = false;
+        if (state.armed) { setArmed(false); swallowClick = true; }
+      });
+      ab.addEventListener('click', () => {
+        if (swallowClick) { swallowClick = false; return; }
+        setArmed(!state.armed);
+      });
+    })();
 
     function resetEstop() {
       sendCmd({ type: 'reset_estop' });
@@ -5076,7 +5129,12 @@
      * full stick ask for the same lean / speed / turn rate. */
     function joyScales() {
       const ds = Number(sbusCfg.drive_scale), ts = Number(sbusCfg.turn_scale);
-      return { d: (isFinite(ds) ? ds : 0.25) * joy.mode,
+      /* Target mode: the drive value is a fraction of drive_rate, which
+       * already sets the speed. drive_scale is a LEAN scale (x17 deg) and
+       * applying it here shrank full pad to ~0.035 = ~10 ticks/s, i.e. the
+       * bot barely crept (ring 1796697406427). */
+      const target = Number(posCfg.drive_mode) === 1;
+      return { d: (target ? 1.0 : (isFinite(ds) ? ds : 0.25)) * joy.mode,
                t: (isFinite(ts) ? ts : 1.0) * joy.mode };
     }
     function joyScaleNote() {
@@ -5100,11 +5158,16 @@
        * drive_invert=1. Flip here so FWD on the pad is the same way in both
        * modes (the Target-mode direction, +enc). */
       const lean = Number(document.querySelector('#joy-mode-seg .seg-btn.active')?.dataset.drive ?? 0) === 0;
-      /* Forward = the camera picked on the card. cam0 = +enc (Target-mode
-       * forward); cam1 reverses drive only. Steering is NOT flipped: a
-       * clockwise turn is clockwise whichever end you call the front. */
-      const y = (lean ? -1 : 1) * (joy.front === 1 ? -1 : 1) * joy.y * k.d;
-      sendCmd({ type: 'drive', src: 'hud', x: +(joy.x * k.t).toFixed(3),
+      /* Forward = the camera picked on the card. cam0 = -enc: the first
+       * guess (cam0 = +enc) drove backward on the robot (Ryan, 2026-12-09).
+       * cam1 reverses drive only. Steering is NOT flipped: a clockwise turn
+       * is clockwise whichever end you call the front. */
+      const CAM0_SIGN = -1;
+      const y = CAM0_SIGN * (lean ? -1 : 1) * (joy.front === 1 ? -1 : 1) * joy.y * k.d;
+      /* Steering sign: pad right gave a left turn on the bot (Ryan,
+       * 2026-12-09) -- the Pi-drive turn input is opposite to the pad's
+       * screen-right. Negated here; steering is not affected by Forward. */
+      sendCmd({ type: 'drive', src: 'hud', x: +(-joy.x * k.t).toFixed(3),
                 y: +y.toFixed(3), ttl_ms: JOY_TTL_MS });
     }
     function joyKnob() {
@@ -5119,8 +5182,12 @@
       const R = r.width / 2 * 0.85;                 // full deflection a bit inside the rim
       let nx = (e.clientX - (r.left + r.width / 2)) / R;
       let ny = -(e.clientY - (r.top + r.height / 2)) / R;
-      const m = Math.hypot(nx, ny);
-      if (m > 1) { nx /= m; ny /= m; }
+      /* Each axis clamps on its own (square, not circle): normalising to the
+       * unit circle cut forward to 0.7 as soon as turn was added, and a
+       * mostly-sideways finger dropped drive to ~0 (ring 1796759534210:
+       * turn 0.96 with drive 0.009). Corners now give full drive + full turn. */
+      nx = Math.max(-1, Math.min(1, nx));
+      ny = Math.max(-1, Math.min(1, ny));
       const db = v => Math.abs(v) < JOY_DEADBAND ? 0
         : Math.sign(v) * (Math.abs(v) - JOY_DEADBAND) / (1 - JOY_DEADBAND);
       joy.x = db(nx); joy.y = db(ny);
